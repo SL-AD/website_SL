@@ -728,80 +728,6 @@ async function runQuery(q) {
     document.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.onclick = async () => { try { await navigator.clipboard.writeText(btn.dataset.copy); toast("已复制"); } catch { toast("复制失败", "err"); } };
     });
-    if (tab === "appearance") {
-      const cfg = { ...DEFAULT_SETTINGS, ...(state.settings || {}) };
-      box.innerHTML = `<div class="grid two">
-        <form class="card form" id="appearance-form">
-          <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">背景与磨砂（全站生效）</div>
-          <div class="field"><label>背景类型</label>
-            <select class="input" name="background_type">
-              <option value="preset" ${cfg.background_type === "preset" ? "selected" : ""}>预设渐变</option>
-              <option value="image" ${cfg.background_type === "image" ? "selected" : ""}>图片 URL</option>
-              <option value="color" ${cfg.background_type === "color" ? "selected" : ""}>纯色</option>
-            </select>
-          </div>
-          <div class="field"><label>预设名 / 图片地址 / 颜色</label>
-            <input class="input" name="background_value" value="${esc(cfg.background_value)}" placeholder="aurora / https://… / #07080d" />
-          </div>
-          <div class="row">
-            <div class="field"><label>暗化强度（0-0.9）</label><input class="input" type="number" step="0.05" min="0" max="0.9" name="background_dim" value="${esc(cfg.background_dim)}" /></div>
-            <div class="field"><label>背景模糊（px）</label><input class="input" type="number" min="0" max="40" name="background_blur" value="${esc(cfg.background_blur)}" /></div>
-          </div>
-          <div class="row">
-            <div class="field"><label>磨砂模糊（px）</label><input class="input" type="number" min="0" max="48" name="glass_blur" value="${esc(cfg.glass_blur)}" /></div>
-            <div class="field"><label>磨砂不透明度（0.15-0.95）</label><input class="input" type="number" step="0.05" min="0.15" max="0.95" name="glass_alpha" value="${esc(cfg.glass_alpha)}" /></div>
-          </div>
-          <div class="row">
-            <button class="btn primary" type="submit">保存外观</button>
-            <button class="btn" type="button" id="appearance-reset">恢复默认</button>
-          </div>
-          <p class="hint">预设可选：aurora / ocean / violet / sunset / mono。图片建议 1920×1080 以上，可加模糊做氛围。</p>
-        </form>
-        <div class="card stack">
-          <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">效果预览</div>
-          <div class="hint" style="line-height:1.9">
-            背景类型：<b>${esc(cfg.background_type)}</b><br/>
-            取值：<b>${esc(cfg.background_value || "-")}</b><br/>
-            暗化：<b>${esc(cfg.background_dim)}</b> · 背景模糊：<b>${esc(cfg.background_blur)}px</b><br/>
-            磨砂：<b>${esc(cfg.glass_blur)}px</b> / 不透明度 <b>${esc(cfg.glass_alpha)}</b>
-          </div>
-          <div class="card" style="background:rgba(14,18,30,0.55)">这是一张磨砂卡片示例：保存后全站卡片都会使用同样的材质。</div>
-        </div>
-      </div>`;
-
-      const form = document.getElementById("appearance-form");
-      const collect = () => ({
-        background_type: form.background_type.value,
-        background_value: form.background_value.value.trim(),
-        background_dim: form.background_dim.value,
-        background_blur: form.background_blur.value,
-        glass_blur: form.glass_blur.value,
-        glass_alpha: form.glass_alpha.value,
-      });
-
-      form.onsubmit = async (e) => {
-        e.preventDefault();
-        try {
-          const payload = collect();
-          await api("/settings", { method: "PUT", body: payload });
-          state.settings = { ...DEFAULT_SETTINGS, ...payload };
-          applySettings(state.settings);
-          toast("外观已保存，全站生效");
-          renderAdminBody();
-        } catch (err) { toast(err.message, "err"); }
-      };
-
-      document.getElementById("appearance-reset").onclick = async () => {
-        try {
-          await api("/settings", { method: "PUT", body: DEFAULT_SETTINGS });
-          state.settings = { ...DEFAULT_SETTINGS };
-          applySettings(state.settings);
-          toast("已恢复默认外观");
-          renderAdminBody();
-        } catch (err) { toast(err.message, "err"); }
-      };
-    }
-
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
@@ -964,6 +890,80 @@ async function renderAdminBody() {
         };
       });
     }
+    if (tab === "appearance") {
+      const cfg = { ...DEFAULT_SETTINGS, ...(state.settings || {}) };
+      box.innerHTML = `<div class="grid two">
+        <form class="card form" id="appearance-form">
+          <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">背景与磨砂（全站生效）</div>
+          <div class="field"><label>背景类型</label>
+            <select class="input" name="background_type">
+              <option value="preset" ${cfg.background_type === "preset" ? "selected" : ""}>预设渐变</option>
+              <option value="image" ${cfg.background_type === "image" ? "selected" : ""}>图片 URL</option>
+              <option value="color" ${cfg.background_type === "color" ? "selected" : ""}>纯色</option>
+            </select>
+          </div>
+          <div class="field"><label>预设名 / 图片地址 / 颜色</label>
+            <input class="input" name="background_value" value="${esc(cfg.background_value)}" placeholder="aurora / https://… / #07080d" />
+          </div>
+          <div class="row">
+            <div class="field"><label>暗化强度（0-0.9）</label><input class="input" type="number" step="0.05" min="0" max="0.9" name="background_dim" value="${esc(cfg.background_dim)}" /></div>
+            <div class="field"><label>背景模糊（px）</label><input class="input" type="number" min="0" max="40" name="background_blur" value="${esc(cfg.background_blur)}" /></div>
+          </div>
+          <div class="row">
+            <div class="field"><label>磨砂模糊（px）</label><input class="input" type="number" min="0" max="48" name="glass_blur" value="${esc(cfg.glass_blur)}" /></div>
+            <div class="field"><label>磨砂不透明度（0.15-0.95）</label><input class="input" type="number" step="0.05" min="0.15" max="0.95" name="glass_alpha" value="${esc(cfg.glass_alpha)}" /></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" type="submit">保存外观</button>
+            <button class="btn" type="button" id="appearance-reset">恢复默认</button>
+          </div>
+          <p class="hint">预设可选：aurora / ocean / violet / sunset / mono。图片建议 1920×1080 以上，可加模糊做氛围。</p>
+        </form>
+        <div class="card stack">
+          <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">效果预览</div>
+          <div class="hint" style="line-height:1.9">
+            背景类型：<b>${esc(cfg.background_type)}</b><br/>
+            取值：<b>${esc(cfg.background_value || "-")}</b><br/>
+            暗化：<b>${esc(cfg.background_dim)}</b> · 背景模糊：<b>${esc(cfg.background_blur)}px</b><br/>
+            磨砂：<b>${esc(cfg.glass_blur)}px</b> / 不透明度 <b>${esc(cfg.glass_alpha)}</b>
+          </div>
+          <div class="card" style="background:rgba(14,18,30,0.55)">这是一张磨砂卡片示例：保存后全站卡片都会使用同样的材质。</div>
+        </div>
+      </div>`;
+
+      const form = document.getElementById("appearance-form");
+      const collect = () => ({
+        background_type: form.background_type.value,
+        background_value: form.background_value.value.trim(),
+        background_dim: form.background_dim.value,
+        background_blur: form.background_blur.value,
+        glass_blur: form.glass_blur.value,
+        glass_alpha: form.glass_alpha.value,
+      });
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const payload = collect();
+          await api("/settings", { method: "PUT", body: payload });
+          state.settings = { ...DEFAULT_SETTINGS, ...payload };
+          applySettings(state.settings);
+          toast("外观已保存，全站生效");
+          renderAdminBody();
+        } catch (err) { toast(err.message, "err"); }
+      };
+
+      document.getElementById("appearance-reset").onclick = async () => {
+        try {
+          await api("/settings", { method: "PUT", body: DEFAULT_SETTINGS });
+          state.settings = { ...DEFAULT_SETTINGS };
+          applySettings(state.settings);
+          toast("已恢复默认外观");
+          renderAdminBody();
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
