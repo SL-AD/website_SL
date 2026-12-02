@@ -5,6 +5,9 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',           -- owner | admin | user
+  email_verified INTEGER NOT NULL DEFAULT 0,   -- 0=未验证 1=已验证
+  verify_token TEXT,
+  verify_expires TEXT,
   banned_at TEXT, ban_reason TEXT,
   muted_at TEXT, mute_reason TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

@@ -147,7 +147,7 @@ function shell(content) {
   return `${emergencyHTML()}${navHTML()}<main class="wrap">${content}</main>
   <footer class="footer">
     <div>『CN』黄埔军校测试服 · QQ 群 <b>821197480</b> · 服务器 <b>43.226.58.245:43105</b></div>
-    <div class="mt-2">由 EXILED 9.15.3 驱动 · 本站内容由管理员维护</div>
+    <div class="mt-2">本站由社区维护 · 服务器数据来自官方列表实时同步</div>
   </footer>`;
 }
 
@@ -364,14 +364,28 @@ async function viewLogin() {
 }
 
 async function viewRegister() {
-  return `<div class="page-head"><h1>注册</h1><p>第一个注册的账号会自动成为网站持有者（owner）。</p></div>
+  return `<div class="page-head"><h1>注册</h1><p>注册后需要验证邮箱才能发表评论。</p></div>
     <form class="card form" id="register-form" style="max-width:460px">
       <div class="field"><label>邮箱</label><input class="input" name="email" type="email" required /></div>
       <div class="field"><label>用户名</label><input class="input" name="username" required minlength="2" maxlength="20" /></div>
       <div class="field"><label>密码（至少 6 位）</label><input class="input" name="password" type="password" minlength="6" required /></div>
       <button class="btn primary" type="submit">创建账号</button>
       <p class="hint">已有账号？<a href="#/login" style="color:var(--accent)">登录</a></p>
+      <p class="hint">提交后会向邮箱发送验证链接（24 小时内有效）。</p>
     </form>`;
+}
+
+async function viewVerify(token) {
+  if (!token) return `<div class="page-head"><h1>邮箱验证</h1><p>缺少验证令牌。</p></div>`;
+  try {
+    const data = await api(`/auth/verify?token=${encodeURIComponent(token)}`);
+    return `<div class="page-head"><h1>邮箱验证成功</h1>
+      <p>${esc(data.email)} 已验证，现在可以发表评论了。</p></div>
+      <div class="row"><a class="btn primary" href="#/login">去登录</a><a class="btn" href="#/">返回首页</a></div>`;
+  } catch (e) {
+    return `<div class="page-head"><h1>邮箱验证失败</h1><p>${esc(e.message)}</p></div>
+      <div class="row"><a class="btn" href="#/account">前往账号页重发</a><a class="btn ghost" href="#/">返回首页</a></div>`;
+  }
 }
 
 async function viewAccount() {
@@ -390,6 +404,17 @@ async function viewAccount() {
         <div class="field"><label>新密码</label><input class="input" name="newPassword" type="password" minlength="6" required /></div>
         <button class="btn" type="submit">更新密码</button>
       </form>
+    </div>
+    <div class="card mt-4">
+      <div class="between">
+        <div>
+          <b>邮箱验证</b>
+          <div class="hint" style="margin-top:4px">${u.email_verified ? "已通过验证" : "尚未验证，验证后才能发表评论"}</div>
+        </div>
+        ${u.email_verified
+          ? '<span class="pill ok">已验证</span>'
+          : '<button class="btn sm primary" id="resend-verify">重新发送验证邮件</button>'}
+      </div>
     </div>
     ${u.muted_at ? `<div class="card mt-4" style="border-color:rgba(255,181,69,.4)">你已被禁言：${esc(u.mute_reason || "")}</div>` : ""}`;
 }
@@ -474,6 +499,7 @@ async function render() {
     else if (page === "login") content = await viewLogin();
     else if (page === "register") content = await viewRegister();
     else if (page === "account") content = await viewAccount();
+    else if (page === "verify") content = await viewVerify(query.get("token") || "");
     else if (page === "admin") content = await viewAdmin();
     else content = `<div class="page-head"><h1>404</h1><p>页面不存在。<a href="#/" style="color:var(--accent)">回到首页</a></p></div>`;
   } catch (e) {
@@ -558,8 +584,13 @@ function bindPage(page, segments, query) {
       try {
         const data = await api("/auth/register", { method: "POST", body: { email: form.email.value, username: form.username.value, password: form.password.value } });
         state.user = data.user;
-        toast("注册成功，欢迎，" + data.user.username);
-        go("/");
+        if (data.needsVerification) {
+          toast("注册成功，验证邮件已发送，请查收邮箱");
+          go("/account");
+        } else {
+          toast("注册成功，欢迎，" + data.user.username);
+          go("/");
+        }
         render();
       } catch (err) { toast(err.message, "err"); }
     };
@@ -576,6 +607,14 @@ function bindPage(page, segments, query) {
         render();
       } catch (err) { toast(err.message, "err"); }
     };
+    const resend = document.getElementById("resend-verify");
+    if (resend) resend.onclick = async () => {
+      try {
+        await api("/auth/resend", { method: "POST", body: {} });
+        toast("验证邮件已重新发送");
+      } catch (err) { toast(err.message, "err"); }
+    };
+
     const pf = document.getElementById("password-form");
     if (pf) pf.onsubmit = async (e) => {
       e.preventDefault();
@@ -653,7 +692,7 @@ async function renderAdminBody() {
           <input class="input" id="user-search" placeholder="搜索用户名/邮箱" style="max-width:260px" />
         </div>
         <div style="overflow:auto"><table class="table">
-          <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>角色</th><th>邮箱</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>${users.map((u) => userRow(u, isOwner)).join("")}</tbody>
         </table></div></div>`;
 
@@ -803,6 +842,10 @@ function userRow(u, isOwner) {
     ? `<span class="pill bad">已封禁</span>`
     : u.muted_at ? `<span class="pill warn">已禁言</span>` : `<span class="pill ok">正常</span>`;
 
+  const verify = u.email_verified
+    ? `<span class="pill ok">已验证</span>`
+    : `<span class="pill warn">未验证</span>`;
+
   return `<tr data-hay="${esc(hay)}">
     <td class="mono">${u.id}</td>
     <td><b>${esc(u.username)}</b></td>
@@ -814,10 +857,12 @@ function userRow(u, isOwner) {
           <option value="owner" ${u.role === "owner" ? "selected" : ""}>持有者</option>
         </select>`
       : `<span class="role-tag ${u.role}">${u.role === "owner" ? "持有者" : u.role === "admin" ? "管理员" : "用户"}</span>`}</td>
+    <td>${verify}</td>
     <td>${status}</td>
     <td style="white-space:nowrap">
       <button class="btn sm ${u.banned_at ? "" : "danger"}" data-ban="${u.id}" data-banned="${u.banned_at ? 1 : 0}">${u.banned_at ? "解封" : "封禁"}</button>
-      <button class="btn sm ${u.muted_at ? "" : ""}" data-mute="${u.id}" data-muted="${u.muted_at ? 1 : 0}">${u.muted_at ? "解除禁言" : "禁言"}</button>
+      <button class="btn sm" data-mute="${u.id}" data-muted="${u.muted_at ? 1 : 0}">${u.muted_at ? "解除禁言" : "禁言"}</button>
+      <button class="btn sm" data-verify="${u.id}" data-verified="${u.email_verified ? 1 : 0}">${u.email_verified ? "取消验证" : "标记已验证"}</button>
     </td>
   </tr>`;
 }
@@ -852,6 +897,18 @@ function bindUserActions() {
       try {
         await api(`/admin/users/${id}`, { method: "PATCH", body: { muted: !muted, mute_reason: reason } });
         toast(muted ? "已解除禁言" : "已禁言");
+        renderAdminBody();
+      } catch (e) { toast(e.message, "err"); }
+    };
+  });
+
+  document.querySelectorAll("[data-verify]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = Number(btn.dataset.verify);
+      const verified = btn.dataset.verified === "1";
+      try {
+        await api(`/admin/users/${id}`, { method: "PATCH", body: { email_verified: !verified } });
+        toast(verified ? "已取消验证" : "已标记为已验证");
         renderAdminBody();
       } catch (e) { toast(e.message, "err"); }
     };

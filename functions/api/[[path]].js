@@ -98,7 +98,7 @@ async function currentUser(request, env) {
 
   const tokenHash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    `SELECT u.id, u.email, u.username, u.role, u.created_at, u.banned_at, u.ban_reason, u.muted_at, u.mute_reason, s.expires_at
+    `SELECT u.id, u.email, u.username, u.role, u.email_verified, u.created_at, u.banned_at, u.ban_reason, u.muted_at, u.mute_reason, s.expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?`
   ).bind(tokenHash).first();
@@ -143,6 +143,69 @@ function httpError(status, message) {
   const err = new Error(message);
   err.status = status;
   return err;
+}
+
+/* ---------------- 邮箱验证 ---------------- */
+
+function mailConfigured(env) {
+  return !!(env && env.MAIL_PROVIDER && env.MAIL_API_KEY && env.MAIL_FROM);
+}
+
+async function sendMail(env, to, subject, html) {
+  const provider = String(env.MAIL_PROVIDER || "").toLowerCase();
+
+  if (provider === "resend") {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${env.MAIL_API_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject, html }),
+    });
+    if (!res.ok) throw new Error("Resend 发送失败: " + (await res.text()).slice(0, 200));
+    return true;
+  }
+
+  if (provider === "brevo") {
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": env.MAIL_API_KEY,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        sender: { email: env.MAIL_FROM, name: env.MAIL_FROM_NAME || "黄埔军校测试服" },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+      }),
+    });
+    if (!res.ok) throw new Error("Brevo 发送失败: " + (await res.text()).slice(0, 200));
+    return true;
+  }
+
+  throw new Error("未配置邮件服务商");
+}
+
+async function sendVerifyMail(env, origin, user, token) {
+  const link = `${origin}/#/verify?token=${encodeURIComponent(token)}`;
+  const html = `
+    <div style="font-family:system-ui,-apple-system,'PingFang SC',sans-serif;background:#0b0e17;padding:32px">
+      <div style="max-width:520px;margin:0 auto;background:#121623;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:28px;color:#e8ecf6">
+        <h2 style="margin:0 0 12px;font-size:20px">验证你的邮箱</h2>
+        <p style="color:#94a0b8;line-height:1.8;margin:0 0 20px">
+          你好，${user.username}。点击下面的按钮完成『CN』黄埔军校测试服网站注册邮箱验证，链接 24 小时内有效。
+        </p>
+        <a href="${link}" style="display:inline-block;background:linear-gradient(135deg,#00e5ff,#8b5cf6);color:#041018;font-weight:700;padding:12px 22px;border-radius:10px;text-decoration:none">验证邮箱</a>
+        <p style="color:#67718a;font-size:12px;margin:22px 0 0;word-break:break-all">如果按钮无法点击，复制链接到浏览器：<br/>${link}</p>
+      </div>
+    </div>`;
+  await sendMail(env, user.email, "【黄埔军校测试服】验证你的邮箱", html);
+}
+
+function randomToken() {
+  return b64url(crypto.getRandomValues(new Uint8Array(24)));
 }
 
 /* ---------------- 校验 ---------------- */
@@ -279,19 +342,32 @@ export async function onRequest(context) {
       if (exists) throw httpError(409, "邮箱或用户名已被使用");
 
       const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
-      const role = (total?.n || 0) === 0 ? "owner" : "user";
+      const owners = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").first();
+      const role = (total?.n || 0) === 0 || (owners?.n || 0) === 0 ? "owner" : "user";
+
+      const needVerify = mailConfigured(env);
+      const verifyToken = needVerify ? randomToken() : null;
+      const verifyExpires = needVerify ? new Date(Date.now() + 24 * 3600 * 1000).toISOString() : null;
 
       const hash = await hashPassword(password);
       const inserted = await env.DB.prepare(
-        "INSERT INTO users (email, username, password_hash, role) VALUES (?, ?, ?, ?) RETURNING id"
-      ).bind(email, username, hash, role).first();
+        "INSERT INTO users (email, username, password_hash, role, email_verified, verify_token, verify_expires) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id"
+      ).bind(email, username, hash, role, needVerify ? 0 : 1, verifyToken, verifyExpires).first();
+
+      if (needVerify) {
+        try {
+          await sendVerifyMail(env, url.origin, { email, username }, verifyToken);
+        } catch (e) {
+          console.error("[mail]", e);
+        }
+      }
 
       const token = await createSession(env, inserted.id);
       const fresh = await env.DB.prepare(
-        "SELECT id, email, username, role, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(inserted.id).first();
 
-      return json({ user: fresh }, 200, { "set-cookie": sessionCookie(token) });
+      return json({ user: fresh, needsVerification: needVerify }, 200, { "set-cookie": sessionCookie(token) });
     }
 
     if (path === "/auth/login" && method === "POST") {
@@ -307,7 +383,7 @@ export async function onRequest(context) {
 
       const token = await createSession(env, row.id);
       const user2 = await env.DB.prepare(
-        "SELECT id, email, username, role, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(row.id).first();
       return json({ user: user2 }, 200, { "set-cookie": sessionCookie(token) });
     }
@@ -352,9 +428,65 @@ export async function onRequest(context) {
       binds.push(user.id);
       await env.DB.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).bind(...binds).run();
       const fresh = await env.DB.prepare(
-        "SELECT id, email, username, role, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(user.id).first();
       return json({ user: fresh });
+    }
+
+    /* ---- 邮箱验证 ---- */
+    if (path === "/auth/verify" && method === "GET") {
+      const token = url.searchParams.get("token") || "";
+      if (!token) throw httpError(400, "缺少验证令牌");
+
+      const row = await env.DB.prepare(
+        "SELECT id, email, username, verify_expires FROM users WHERE verify_token = ?"
+      ).bind(token).first();
+
+      if (!row) throw httpError(400, "验证链接无效或已被使用");
+      if (row.verify_expires && new Date(row.verify_expires).getTime() < Date.now()) {
+        throw httpError(410, "验证链接已过期，请在账号页重新发送");
+      }
+
+      await env.DB.prepare(
+        "UPDATE users SET email_verified = 1, verify_token = NULL, verify_expires = NULL WHERE id = ?"
+      ).bind(row.id).run();
+
+      return json({ ok: true, email: row.email, username: row.username });
+    }
+
+    if (path === "/auth/resend" && method === "POST") {
+      if (!mailConfigured(env)) throw httpError(503, "邮件服务未配置，请联系管理员");
+
+      let target = user;
+      let email = "";
+      if (!target) {
+        const body = await request.json().catch(() => ({}));
+        email = cleanText(body.email, 120).toLowerCase();
+        if (!email) throw httpError(400, "请输入邮箱");
+        const row = await env.DB.prepare("SELECT id, email, username, email_verified FROM users WHERE email = ?")
+          .bind(email).first();
+        if (!row) throw httpError(404, "该邮箱未注册");
+        if (row.email_verified) return json({ ok: true, alreadyVerified: true });
+        target = row;
+        email = row.email;
+      } else {
+        email = target.email;
+        if (target.email_verified) return json({ ok: true, alreadyVerified: true });
+      }
+
+      const token = randomToken();
+      const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      await env.DB.prepare("UPDATE users SET verify_token = ?, verify_expires = ? WHERE id = ?")
+        .bind(token, expires, target.id).run();
+
+      try {
+        await sendVerifyMail(env, url.origin, { email, username: target.username }, token);
+      } catch (e) {
+        console.error("[mail]", e);
+        throw httpError(502, "验证邮件发送失败，请稍后再试");
+      }
+
+      return json({ ok: true });
     }
 
     /* ---- 公告 ---- */
@@ -467,6 +599,7 @@ export async function onRequest(context) {
 
     if (path === "/comments" && method === "POST") {
       const me = requireLogin(user);
+      if (!me.email_verified) throw httpError(403, "请先验证邮箱后再发表评论");
       if (me.muted_at) throw httpError(403, "你已被禁言" + (me.mute_reason ? `：${me.mute_reason}` : ""));
       const body = await request.json();
       const type = body.target_type;
@@ -555,7 +688,7 @@ export async function onRequest(context) {
       const q = (url.searchParams.get("q") || "").trim();
       const like = `%${q}%`;
       const rows = await env.DB.prepare(
-        `SELECT id, email, username, role, created_at, banned_at, ban_reason, muted_at, mute_reason
+        `SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason
            FROM users
           WHERE (? = '' OR username LIKE ? OR email LIKE ?)
           ORDER BY id ASC LIMIT 300`
@@ -595,6 +728,12 @@ export async function onRequest(context) {
         }
       }
 
+      if (body.email_verified !== undefined) {
+        await env.DB.prepare(
+          "UPDATE users SET email_verified = ?, verify_token = NULL, verify_expires = NULL WHERE id = ?"
+        ).bind(body.email_verified ? 1 : 0, id).run();
+      }
+
       if (body.muted !== undefined) {
         if (body.muted) {
           await env.DB.prepare("UPDATE users SET muted_at = datetime('now'), mute_reason = ? WHERE id = ?")
@@ -605,7 +744,7 @@ export async function onRequest(context) {
       }
 
       const fresh = await env.DB.prepare(
-        "SELECT id, email, username, role, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(id).first();
       return json({ user: fresh });
     }
@@ -620,6 +759,7 @@ export async function onRequest(context) {
         env.DB.prepare("SELECT COUNT(*) AS n FROM servers").first(),
       ]);
       return json({
+        mailConfigured: mailConfigured(env),
         users: users?.n || 0,
         posts: posts?.n || 0,
         comments: comments?.n || 0,
