@@ -6,7 +6,7 @@ const state = {
   user: null,
   emergency: [],
   stats: null,
-  settings: { ...DEFAULT_SETTINGS },
+  settings: {},
   adminTab: "users",
 };
 
