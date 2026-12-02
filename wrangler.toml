@@ -1,0 +1,14 @@
+name = "huangpu-site"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "public"
+
+# Cloudflare D1 数据库绑定
+# 1) 先在 Cloudflare 控制台创建 D1 数据库（名称随意，例如 huangpu）
+# 2) 把 database_id 换成创建后显示的真实 ID
+# 3) 在 Pages 项目的 Settings → Functions → D1 database bindings 里也添加同名绑定 DB
+[[d1_databases]]
+binding = "DB"
+database_name = "huangpu"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Pages Functions 目录默认就是 ./functions，无需额外配置
