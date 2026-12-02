@@ -489,6 +489,35 @@ export async function onRequest(context) {
       return json({ ok: true });
     }
 
+    /* ---- 站点设置（外观） ---- */
+    if (path === "/settings" && method === "GET") {
+      const rows = await env.DB.prepare("SELECT key, value FROM settings").all();
+      const map = {};
+      for (const r of rows.results || []) map[r.key] = r.value;
+      return json({ settings: map });
+    }
+
+    if (path === "/settings" && method === "PUT") {
+      requireStaff(user);
+      const body = await request.json();
+      const allowed = [
+        "background_type", "background_value", "background_dim",
+        "background_blur", "glass_blur", "glass_alpha", "background_preset",
+      ];
+      const stmts = [];
+      for (const key of allowed) {
+        if (body[key] === undefined) continue;
+        const value = String(body[key]).slice(0, 500);
+        stmts.push(env.DB.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) " +
+          "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        ).bind(key, value));
+      }
+      if (!stmts.length) throw httpError(400, "没有可保存的设置");
+      await env.DB.batch(stmts);
+      return json({ ok: true });
+    }
+
     /* ---- 公告 ---- */
     if (path === "/announcements" && method === "GET") {
       const kind = url.searchParams.get("kind") || "all";

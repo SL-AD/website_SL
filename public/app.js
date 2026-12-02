@@ -6,8 +6,67 @@ const state = {
   user: null,
   emergency: [],
   stats: null,
+  settings: { ...DEFAULT_SETTINGS },
   adminTab: "users",
 };
+
+/* ---------------- 外观 / 背景 ---------------- */
+
+const BG_PRESETS = {
+  aurora: "radial-gradient(1200px 700px at 15% -10%, rgba(0,229,255,.22), transparent 60%), radial-gradient(1000px 600px at 90% 0%, rgba(139,92,246,.24), transparent 55%), radial-gradient(900px 700px at 50% 120%, rgba(255,110,199,.16), transparent 60%), linear-gradient(160deg, #0a0f1c, #07080d 55%, #0b0a16)",
+  ocean: "radial-gradient(1100px 700px at 20% 0%, rgba(0,180,255,.28), transparent 60%), radial-gradient(900px 600px at 85% 15%, rgba(0,255,200,.16), transparent 55%), linear-gradient(160deg, #04121c, #051019 60%, #06131a)",
+  violet: "radial-gradient(1100px 700px at 15% 0%, rgba(139,92,246,.32), transparent 60%), radial-gradient(900px 600px at 90% 20%, rgba(255,110,199,.2), transparent 55%), linear-gradient(160deg, #0d0a1a, #0a0912 60%, #120a1c)",
+  sunset: "radial-gradient(1100px 700px at 15% 0%, rgba(255,140,60,.26), transparent 60%), radial-gradient(900px 600px at 85% 20%, rgba(255,80,120,.22), transparent 55%), linear-gradient(160deg, #170d0a, #120a0c 60%, #1a0d12)",
+  mono: "linear-gradient(160deg, #0c0d12, #07080d 60%, #0a0b10)",
+};
+
+const DEFAULT_SETTINGS = {
+  background_type: "preset",
+  background_value: "aurora",
+  background_dim: "0.45",
+  background_blur: "0",
+  glass_blur: "18",
+  glass_alpha: "0.55",
+};
+
+function applySettings(raw) {
+  const cfg = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  const root = document.documentElement;
+  const type = cfg.background_type || "preset";
+  const value = cfg.background_value || "aurora";
+
+  if (type === "image" && value) {
+    root.style.setProperty("--bg-image", `url("${value.replace(/"/g, "")}")`);
+  } else if (type === "color" && value) {
+    root.style.setProperty("--bg-image", "none");
+    document.body.style.backgroundColor = value;
+  } else if (type === "preset" && BG_PRESETS[value]) {
+    root.style.setProperty("--bg-image", BG_PRESETS[value]);
+    document.body.style.backgroundColor = "";
+  } else {
+    root.style.setProperty("--bg-image", "none");
+  }
+
+  const dim = Math.min(0.9, Math.max(0, Number(cfg.background_dim) || 0));
+  const photoBlur = Math.min(40, Math.max(0, Number(cfg.background_blur) || 0));
+  const glassBlur = Math.min(48, Math.max(0, Number(cfg.glass_blur) || 0));
+  const glassAlpha = Math.min(0.95, Math.max(0.15, Number(cfg.glass_alpha) || 0.55));
+
+  root.style.setProperty("--bg-dim", String(dim));
+  root.style.setProperty("--bg-photo-blur", `${photoBlur}px`);
+  root.style.setProperty("--glass-blur", `${glassBlur}px`);
+  root.style.setProperty("--glass-alpha", String(glassAlpha));
+}
+
+async function loadSettings() {
+  try {
+    const data = await api("/settings");
+    state.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+  } catch {
+    state.settings = { ...DEFAULT_SETTINGS };
+  }
+  applySettings(state.settings);
+}
 
 /* ---------------- 基础 ---------------- */
 
@@ -81,7 +140,7 @@ async function boot() {
     state.user = me.user;
   } catch { state.user = null; }
 
-  await Promise.all([refreshEmergency(), refreshStats()]);
+  await Promise.all([refreshEmergency(), refreshStats(), loadSettings()]);
 
   window.addEventListener("hashchange", render);
   setInterval(() => { refreshEmergency(); }, 60000);
@@ -144,7 +203,7 @@ function navHTML() {
 }
 
 function shell(content) {
-  return `${emergencyHTML()}${navHTML()}<main class="wrap">${content}</main>
+  return `<div class="grid-layer"></div>${emergencyHTML()}${navHTML()}<main class="wrap">${content}</main>
   <footer class="footer">
     <div>『CN』黄埔军校测试服 · QQ 群 <b>821197480</b> · 服务器 <b>43.226.58.245:43105</b></div>
     <div class="mt-2">本站由社区维护 · 服务器数据来自官方列表实时同步</div>
@@ -426,7 +485,7 @@ async function viewAdmin() {
 
   return `<div class="page-head"><h1>后台</h1><p>当前身份：<b>${isOwner ? "持有者" : "管理员"}</b>。封禁会立即踢下线，禁言会阻止评论。</p></div>
     <div class="tabs">
-      ${tabBtn("users", "用户", tab)}${tabBtn("announcements", "公告", tab)}${tabBtn("posts", "更新", tab)}${tabBtn("servers", "服务器", tab)}
+      ${tabBtn("users", "用户", tab)}${tabBtn("announcements", "公告", tab)}${tabBtn("posts", "更新", tab)}${tabBtn("servers", "服务器", tab)}${tabBtn("appearance", "外观", tab)}
     </div>
     <div id="admin-body">${loading()}</div>`;
 }
@@ -669,6 +728,80 @@ async function runQuery(q) {
     document.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.onclick = async () => { try { await navigator.clipboard.writeText(btn.dataset.copy); toast("已复制"); } catch { toast("复制失败", "err"); } };
     });
+    if (tab === "appearance") {
+      const cfg = { ...DEFAULT_SETTINGS, ...(state.settings || {}) };
+      box.innerHTML = `<div class="grid two">
+        <form class="card form" id="appearance-form">
+          <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">背景与磨砂（全站生效）</div>
+          <div class="field"><label>背景类型</label>
+            <select class="input" name="background_type">
+              <option value="preset" ${cfg.background_type === "preset" ? "selected" : ""}>预设渐变</option>
+              <option value="image" ${cfg.background_type === "image" ? "selected" : ""}>图片 URL</option>
+              <option value="color" ${cfg.background_type === "color" ? "selected" : ""}>纯色</option>
+            </select>
+          </div>
+          <div class="field"><label>预设名 / 图片地址 / 颜色</label>
+            <input class="input" name="background_value" value="${esc(cfg.background_value)}" placeholder="aurora / https://… / #07080d" />
+          </div>
+          <div class="row">
+            <div class="field"><label>暗化强度（0-0.9）</label><input class="input" type="number" step="0.05" min="0" max="0.9" name="background_dim" value="${esc(cfg.background_dim)}" /></div>
+            <div class="field"><label>背景模糊（px）</label><input class="input" type="number" min="0" max="40" name="background_blur" value="${esc(cfg.background_blur)}" /></div>
+          </div>
+          <div class="row">
+            <div class="field"><label>磨砂模糊（px）</label><input class="input" type="number" min="0" max="48" name="glass_blur" value="${esc(cfg.glass_blur)}" /></div>
+            <div class="field"><label>磨砂不透明度（0.15-0.95）</label><input class="input" type="number" step="0.05" min="0.15" max="0.95" name="glass_alpha" value="${esc(cfg.glass_alpha)}" /></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" type="submit">保存外观</button>
+            <button class="btn" type="button" id="appearance-reset">恢复默认</button>
+          </div>
+          <p class="hint">预设可选：aurora / ocean / violet / sunset / mono。图片建议 1920×1080 以上，可加模糊做氛围。</p>
+        </form>
+        <div class="card stack">
+          <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">效果预览</div>
+          <div class="hint" style="line-height:1.9">
+            背景类型：<b>${esc(cfg.background_type)}</b><br/>
+            取值：<b>${esc(cfg.background_value || "-")}</b><br/>
+            暗化：<b>${esc(cfg.background_dim)}</b> · 背景模糊：<b>${esc(cfg.background_blur)}px</b><br/>
+            磨砂：<b>${esc(cfg.glass_blur)}px</b> / 不透明度 <b>${esc(cfg.glass_alpha)}</b>
+          </div>
+          <div class="card" style="background:rgba(14,18,30,0.55)">这是一张磨砂卡片示例：保存后全站卡片都会使用同样的材质。</div>
+        </div>
+      </div>`;
+
+      const form = document.getElementById("appearance-form");
+      const collect = () => ({
+        background_type: form.background_type.value,
+        background_value: form.background_value.value.trim(),
+        background_dim: form.background_dim.value,
+        background_blur: form.background_blur.value,
+        glass_blur: form.glass_blur.value,
+        glass_alpha: form.glass_alpha.value,
+      });
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const payload = collect();
+          await api("/settings", { method: "PUT", body: payload });
+          state.settings = { ...DEFAULT_SETTINGS, ...payload };
+          applySettings(state.settings);
+          toast("外观已保存，全站生效");
+          renderAdminBody();
+        } catch (err) { toast(err.message, "err"); }
+      };
+
+      document.getElementById("appearance-reset").onclick = async () => {
+        try {
+          await api("/settings", { method: "PUT", body: DEFAULT_SETTINGS });
+          state.settings = { ...DEFAULT_SETTINGS };
+          applySettings(state.settings);
+          toast("已恢复默认外观");
+          renderAdminBody();
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
