@@ -4,7 +4,7 @@
 
 const SESSION_COOKIE = "hp_sid";
 const SESSION_DAYS = 30;
-const PBKDF2_ITER = 120000;
+const PBKDF2_ITER = 100000;  // Workers WebCrypto 上限 100000
 
 /* ---------------- 基础工具 ---------------- */
 
