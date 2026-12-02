@@ -2,13 +2,15 @@ name = "huangpu-site"
 compatibility_date = "2025-01-01"
 pages_build_output_dir = "public"
 
-# Cloudflare D1 数据库绑定
-# 1) 先在 Cloudflare 控制台创建 D1 数据库（名称随意，例如 huangpu）
-# 2) 把 database_id 换成创建后显示的真实 ID
-# 3) 在 Pages 项目的 Settings → Functions → D1 database bindings 里也添加同名绑定 DB
-[[d1_databases]]
-binding = "DB"
-database_name = "huangpu"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+# Cloudflare D1 绑定建议在 Pages 控制台里配置：
+#   Pages 项目 → Settings → Functions → D1 database bindings
+#   Variable name: DB  →  选择你的 D1 数据库
+# 这里不写死 database_id，避免 Git 集成部署时因占位 ID 报错。
+#
+# 如果你更喜欢用 wrangler CLI 部署，再取消下面注释并填入真实 ID：
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "huangpu"
+# database_id = "YOUR_D1_DATABASE_ID"
 
 # Pages Functions 目录默认就是 ./functions，无需额外配置
