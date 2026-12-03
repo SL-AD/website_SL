@@ -181,6 +181,23 @@ function slPlain(input) {
     .trim();
 }
 
+function avatarHTML(user, size = 32) {
+  const a = (user && user.avatar) || "";
+  const style = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.42)}px`;
+  if (/^https?:\/\//i.test(a)) {
+    return `<span class="avatar" style="${style}"><img src="${esc(a)}" alt="" loading="lazy"/></span>`;
+  }
+  const text = a || String((user && user.username) || "?").slice(0, 1).toUpperCase();
+  return `<span class="avatar" style="${style}">${esc(text)}</span>`;
+}
+
+function serverIconHTML(server, size = 44) {
+  if (server && server.icon) {
+    return `<img class="server-icon" style="width:${size}px;height:${size}px" src="${esc(server.icon)}" alt="" loading="lazy"/>`;
+  }
+  return `<span class="server-icon fallback" style="width:${size}px;height:${size}px;background:linear-gradient(135deg, ${esc(server && server.accent || "#00E5FF")}, #8b5cf6)">${esc(((server && server.name) || "?").slice(0, 1))}</span>`;
+}
+
 function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z");
@@ -203,16 +220,56 @@ function toast(message, type = "ok") {
   setTimeout(() => el.remove(), 3600);
 }
 
+let _pendingCalls = 0;
+
+function setProgress(on) {
+  const el = document.getElementById("progress");
+  if (el) el.classList.toggle("on", !!on);
+}
+
+function clearBusyButton() {
+  const btn = state._busyBtn;
+  if (btn) {
+    btn.classList.remove("loading");
+    state._busyBtn = null;
+  }
+}
+
 async function api(path, options = {}) {
-  const res = await fetch("/api" + path, {
-    credentials: "include",
-    headers: { "content-type": "application/json" },
-    ...options,
-    body: options.body ? JSON.stringify(options.body) : undefined,
+  _pendingCalls++;
+  setProgress(true);
+  try {
+    const res = await fetch("/api" + path, {
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      ...options,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+    return data;
+  } finally {
+    _pendingCalls = Math.max(0, _pendingCalls - 1);
+    if (_pendingCalls === 0) {
+      setProgress(false);
+      clearBusyButton();
+    }
+  }
+}
+
+function animateLists(root) {
+  const scope = root || document;
+  const nodes = scope.querySelectorAll(
+    ".grid > *, .feed > *, .stack > .ann, .result, .comment, .table tbody tr, #admin-body > .card"
+  );
+  let i = 0;
+  nodes.forEach((el) => {
+    if (el.dataset.revealed) return;
+    el.dataset.revealed = "1";
+    el.style.setProperty("--i", String(Math.min(i, 14)));
+    el.classList.add("reveal");
+    i++;
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
-  return data;
 }
 
 function go(path) {
@@ -228,6 +285,14 @@ function parseRoute() {
 
 /* ---------------- 启动 ---------------- */
 
+document.addEventListener("submit", (e) => {
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) {
+    state._busyBtn = btn;
+    btn.classList.add("loading");
+  }
+}, true);
+
 async function boot() {
   try {
     const me = await api("/auth/me");
@@ -240,6 +305,12 @@ async function boot() {
   setInterval(() => { refreshEmergency(); }, 60000);
 
   render();
+
+  const splash = document.getElementById("splash");
+  if (splash) {
+    setTimeout(() => splash.classList.add("hide"), 250);
+    setTimeout(() => splash.remove(), 900);
+  }
 }
 
 async function refreshEmergency() {
@@ -285,7 +356,7 @@ function navHTML() {
       <a class="nav-link ${active("feedback")}" href="#/feedback">反馈</a>
       ${user ? `<div class="nav-user">
           <a class="nav-link ${active("account")}" href="#/account">
-            <span class="avatar">${esc((user.username || "?").slice(0, 1).toUpperCase())}</span>
+            ${avatarHTML(user, 32)}
           </a>
           ${user.role !== "user" ? `<a class="nav-link ${active("admin")}" href="#/admin">后台</a>` : ""}
           <button class="btn sm ghost" data-action="logout">退出</button>
@@ -374,7 +445,7 @@ function statCard(label, value, unit) {
 function serverCard(server) {
   const tags = String(server.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
   return `<a class="card hover server-card" href="#/servers/${esc(server.slug)}" style="--accent:${esc(server.accent || "#00E5FF")}">
-    <div class="top"><span class="dot"></span><h3>${esc(server.name)}</h3></div>
+    <div class="top">${serverIconHTML(server, 40)}<span class="dot"></span><h3>${esc(server.name)}</h3></div>
     <div class="addr mono">${esc(server.address)}:${esc(server.port)}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       ${tags.slice(0, 4).map((t) => `<span class="pill">${esc(t)}</span>`).join("")}
@@ -606,6 +677,19 @@ async function viewAccount() {
   const linked = new Map(bindings.map((b) => [b.provider, b.created_at]));
   return `<div class="page-head"><h1>账号</h1><p>${esc(u.email)} · 注册于 ${fmtDate(u.created_at)}</p></div>
     <div class="grid two">
+      <form class="card form" id="avatar-form">
+        <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">头像</div>
+        <div class="row" style="align-items:center">
+          <div id="avatar-preview">${avatarHTML(u, 56)}</div>
+          <div style="flex:1;min-width:200px">
+            <input class="input" name="avatar" value="${esc(u.avatar || "")}" placeholder="https:// 图片地址，或 emoji / 1 个汉字" />
+            <div class="row" style="margin-top:8px">
+              ${["🐙", "🎖️", "🦊", "🐱", "🌸", "🫧", "⭐", "🦉", "🍥", "🧊"].map((e) => `<button type="button" class="btn sm" data-avatar="${e}">${e}</button>`).join("")}
+            </div>
+          </div>
+        </div>
+        <button class="btn primary" type="submit">保存头像</button>
+      </form>
       <form class="card form" id="username-form">
         <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">修改用户名</div>
         <div class="field"><label>新用户名</label><input class="input" name="username" value="${esc(u.username)}" minlength="2" maxlength="20" required /></div>
@@ -682,7 +766,7 @@ async function loadComments(root) {
     }
     list.innerHTML = comments.map((c) => `
       <div class="comment">
-        <span class="avatar">${esc((c.username || "?").slice(0, 1).toUpperCase())}</span>
+        ${avatarHTML({ username: c.username, avatar: c.avatar }, 34)}
         <div class="body">
           <div class="who">
             <b>${esc(c.username)}</b>
@@ -693,6 +777,7 @@ async function loadComments(root) {
           <div class="text">${esc(c.body)}</div>
         </div>
       </div>`).join("");
+    animateLists(list);
   } catch (e) {
     list.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
@@ -732,6 +817,7 @@ async function render() {
   $app.innerHTML = shell(content);
   bindGlobal();
   bindPage(page, segments, query);
+  animateLists($app);
 }
 
 function bindGlobal() {
@@ -829,6 +915,28 @@ function bindPage(page, segments, query) {
       };
     });
 
+    const af = document.getElementById("avatar-form");
+    if (af) {
+      const input = af.querySelector('input[name="avatar"]');
+      const preview = document.getElementById("avatar-preview");
+      const syncPreview = () => {
+        if (preview) preview.innerHTML = avatarHTML({ username: state.user.username, avatar: input.value.trim() }, 56);
+      };
+      input.oninput = syncPreview;
+      af.querySelectorAll("[data-avatar]").forEach((btn) => {
+        btn.onclick = () => { input.value = btn.dataset.avatar; syncPreview(); };
+      });
+      af.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const data = await api("/auth/me", { method: "PATCH", body: { avatar: input.value.trim() } });
+          state.user = data.user;
+          toast("头像已更新");
+          render();
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+
     const uf = document.getElementById("username-form");
     if (uf) uf.onsubmit = async (e) => {
       e.preventDefault();
@@ -907,6 +1015,7 @@ async function runQuery(q) {
             ${s.pastebin ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="https://pastebin.com/${esc(s.pastebin)}">Pastebin</a>` : ""}
           </div>
         </div>`).join("") || '<div class="empty">没有匹配的服务器</div>'}</div>`;
+    animateLists(box);
     document.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.onclick = async () => { try { await navigator.clipboard.writeText(btn.dataset.copy); toast("已复制"); } catch { toast("复制失败", "err"); } };
     });
@@ -1041,13 +1150,20 @@ async function renderAdminBody() {
           <div class="field"><label>描述</label><textarea class="input" name="description"></textarea></div>
           <div class="field"><label>标签（逗号分隔）</label><input class="input" name="tags" placeholder="特殊角色,VIP" /></div>
           <div class="field"><label>强调色</label><input class="input" name="accent" value="#00E5FF" /></div>
+          <div class="field"><label>服务器图标 URL（可选）</label><input class="input" name="icon" placeholder="https://…" /></div>
           <button class="btn primary" type="submit">添加</button>
         </form>
         <div class="card stack">
           <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">已有服务器（${servers.length}）</div>
-          ${servers.map((s) => `<div class="between" style="gap:10px">
-            <div><b>${esc(s.name)}</b><div class="dim" style="font-size:12px mono">${esc(s.address)}:${esc(s.port)}</div></div>
-            <button class="btn sm danger" data-del-server="${esc(s.slug)}">删除</button>
+          ${servers.map((s) => `<div class="stack" style="gap:8px;padding:10px 0;border-bottom:1px dashed var(--line)">
+            <div class="between" style="gap:10px">
+              <div style="display:flex;align-items:center;gap:10px">${serverIconHTML(s, 34)}<div><b>${esc(s.name)}</b><div class="dim mono" style="font-size:12px">${esc(s.address)}:${esc(s.port)}</div></div></div>
+              <button class="btn sm danger" data-del-server="${esc(s.slug)}">删除</button>
+            </div>
+            <div class="row" style="gap:8px">
+              <input class="input" style="flex:1" data-icon-input="${esc(s.slug)}" value="${esc(s.icon || "")}" placeholder="服务器图标 URL（https://…）" />
+              <button class="btn sm" data-save-icon="${esc(s.slug)}">保存图标</button>
+            </div>
           </div>`).join("") || '<div class="empty">暂无服务器</div>'}
         </div>
       </div>`;
@@ -1059,11 +1175,24 @@ async function renderAdminBody() {
           await api("/servers", { method: "POST", body: {
             name: form.name.value, address: form.address.value, port: Number(form.port.value),
             description: form.description.value, tags: form.tags.value, accent: form.accent.value,
+            icon: form.icon ? form.icon.value : "",
           }});
           toast("服务器已添加");
           renderAdminBody();
         } catch (err) { toast(err.message, "err"); }
       };
+      box.querySelectorAll("[data-save-icon]").forEach((btn) => {
+        btn.onclick = async () => {
+          const slug = btn.dataset.saveIcon;
+          const input = box.querySelector(`[data-icon-input="${slug}"]`);
+          try {
+            await api(`/servers/${slug}`, { method: "PATCH", body: { icon: input ? input.value.trim() : "" } });
+            toast("服务器图标已保存");
+            renderAdminBody();
+          } catch (err) { toast(err.message, "err"); }
+        };
+      });
+
       box.querySelectorAll("[data-del-server]").forEach((btn) => {
         btn.onclick = async () => {
           if (!confirm("删除该服务器页面？")) return;
@@ -1183,6 +1312,7 @@ async function renderAdminBody() {
       };
     }
 
+    animateLists(box);
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }

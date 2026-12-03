@@ -51,7 +51,10 @@ export default {{
     const pathname = url.pathname;
 
     if (pathname.startsWith("/api/")) {{
-      const segments = pathname.slice(5).split("/").filter(Boolean);
+      const segments = pathname.slice(5).split("/").filter(Boolean).map((part) => {{
+        try {{ return decodeURIComponent(part); }}
+        catch {{ return part; }}
+      }});
       return handleApi({{ request, env, params: {{ path: segments }} }});
     }}
 

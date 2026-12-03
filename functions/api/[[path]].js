@@ -98,7 +98,7 @@ async function currentUser(request, env) {
 
   const tokenHash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    `SELECT u.id, u.email, u.username, u.role, u.email_verified, u.created_at, u.banned_at, u.ban_reason, u.muted_at, u.mute_reason, s.expires_at
+    `SELECT u.id, u.email, u.username, u.role, u.avatar, u.email_verified, u.created_at, u.banned_at, u.ban_reason, u.muted_at, u.mute_reason, s.expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?`
   ).bind(tokenHash).first();
@@ -262,7 +262,7 @@ async function loginOrCreateOAuthUser(env, provider, profile) {
 
   if (linked) {
     return await env.DB.prepare(
-      "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+      "SELECT id, email, username, role, avatar, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
     ).bind(linked.user_id).first();
   }
 
@@ -364,6 +364,23 @@ function cleanText(value, max) {
   const s = String(value ?? "").trim();
   if (!s) return "";
   return s.length > max ? s.slice(0, max) : s;
+}
+
+function cleanAvatar(value) {
+  const s = String(value ?? "").trim();
+  if (!s) return "";
+  if (/^https?:\/\/[^\s]+$/i.test(s) && s.length <= 500) return s;
+  if (s.length <= 8) return s;
+  throw httpError(400, "头像需为图片链接（https://…）或 1-8 个字符（如 emoji）");
+}
+
+function cleanIcon(value) {
+  const s = String(value ?? "").trim();
+  if (!s) return "";
+  if (!/^https?:\/\/[^\s]+$/i.test(s) || s.length > 500) {
+    throw httpError(400, "图标需为图片链接（https://…）");
+  }
+  return s;
 }
 
 function slugify(input) {
@@ -634,7 +651,7 @@ export async function onRequest(context) {
 
       const token = await createSession(env, inserted.id);
       const fresh = await env.DB.prepare(
-        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, avatar, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(inserted.id).first();
 
       return json({ user: fresh, needsVerification: needVerify }, 200, { "set-cookie": sessionCookie(token) });
@@ -653,7 +670,7 @@ export async function onRequest(context) {
 
       const token = await createSession(env, row.id);
       const user2 = await env.DB.prepare(
-        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, avatar, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(row.id).first();
       return json({ user: user2 }, 200, { "set-cookie": sessionCookie(token) });
     }
@@ -683,6 +700,11 @@ export async function onRequest(context) {
         binds.push(username);
       }
 
+      if (body.avatar !== undefined) {
+        updates.push("avatar = ?");
+        binds.push(cleanAvatar(body.avatar));
+      }
+
       if (body.newPassword) {
         const current = String(body.currentPassword || "");
         const row = await env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(user.id).first();
@@ -698,7 +720,7 @@ export async function onRequest(context) {
       binds.push(user.id);
       await env.DB.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).bind(...binds).run();
       const fresh = await env.DB.prepare(
-        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, avatar, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(user.id).first();
       return json({ user: fresh });
     }
@@ -888,7 +910,7 @@ export async function onRequest(context) {
       const id = Number(url.searchParams.get("target_id") || 0);
       if (!["post", "announcement", "server"].includes(type) || !id) throw httpError(400, "参数不正确");
       const rows = await env.DB.prepare(
-        `SELECT c.id, c.body, c.created_at, c.user_id, u.username, u.role
+        `SELECT c.id, c.body, c.created_at, c.user_id, u.username, u.role, u.avatar
            FROM comments c JOIN users u ON u.id = c.user_id
           WHERE c.target_type = ? AND c.target_id = ? AND c.deleted_at IS NULL
           ORDER BY c.created_at ASC LIMIT 300`
@@ -944,8 +966,8 @@ export async function onRequest(context) {
       if (!name || !address) throw httpError(400, "名称与地址必填");
       const slug = slugify(body.slug || name) + "-" + Date.now().toString(36).slice(-3);
       const row = await env.DB.prepare(
-        "INSERT INTO servers (slug, name, address, port, description, tags, accent) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *"
-      ).bind(slug, name, address, port, cleanText(body.description, 2000), cleanText(body.tags, 200), cleanText(body.accent, 20) || "#00E5FF").first();
+        "INSERT INTO servers (slug, name, address, port, description, tags, accent, icon) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+      ).bind(slug, name, address, port, cleanText(body.description, 2000), cleanText(body.tags, 200), cleanText(body.accent, 20) || "#00E5FF", cleanIcon(body.icon)).first();
       return json({ server: row }, 201);
     }
 
@@ -959,7 +981,7 @@ export async function onRequest(context) {
       }
       const body = await request.json();
       await env.DB.prepare(
-        "UPDATE servers SET name = ?, address = ?, port = ?, description = ?, tags = ?, accent = ? WHERE id = ?"
+        "UPDATE servers SET name = ?, address = ?, port = ?, description = ?, tags = ?, accent = ?, icon = ? WHERE id = ?"
       ).bind(
         body.name !== undefined ? cleanText(body.name, 60) : row.name,
         body.address !== undefined ? cleanText(body.address, 80) : row.address,
@@ -967,6 +989,7 @@ export async function onRequest(context) {
         body.description !== undefined ? cleanText(body.description, 2000) : row.description,
         body.tags !== undefined ? cleanText(body.tags, 200) : row.tags,
         body.accent !== undefined ? cleanText(body.accent, 20) : row.accent,
+        body.icon !== undefined ? cleanIcon(body.icon) : row.icon,
         row.id
       ).run();
       const fresh = await env.DB.prepare("SELECT * FROM servers WHERE id = ?").bind(row.id).first();
@@ -986,7 +1009,7 @@ export async function onRequest(context) {
       const q = (url.searchParams.get("q") || "").trim();
       const like = `%${q}%`;
       const rows = await env.DB.prepare(
-        `SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason
+        `SELECT id, email, username, role, avatar, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason
            FROM users
           WHERE (? = '' OR username LIKE ? OR email LIKE ?)
           ORDER BY id ASC LIMIT 300`
@@ -1042,7 +1065,7 @@ export async function onRequest(context) {
       }
 
       const fresh = await env.DB.prepare(
-        "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+        "SELECT id, email, username, role, avatar, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(id).first();
       return json({ user: fresh });
     }
