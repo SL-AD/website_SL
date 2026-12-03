@@ -93,6 +93,94 @@ function rich(text) {
   return out;
 }
 
+/* ---- SCP:SL / TMP 风格富文本（<color=#f00> <size=15> <b> <i> <u> <s> <br> <align=center>） ---- */
+
+const SL_TAGS = new Set(["color", "size", "b", "i", "u", "s", "br", "mark", "align", "indent"]);
+const SL_COLOR_NAMES = new Set(["red","green","blue","yellow","orange","purple","pink","white","black","gray","grey","cyan","magenta","lime","lightblue","gold","silver","brown","teal","navy","maroon","olive","aqua","fuchsia","darkred","darkblue","crimson","tomato","salmon","khaki","plum","orchid","violet","indigo"]);
+
+function slEscapeText(text) {
+  return esc(text).replace(/\n/g, "<br>");
+}
+
+function slOpenTag(tag, value) {
+  if (tag === "color") {
+    const v = String(value || "").trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(v)) return `<span style="color:${v}">`;
+    if (/^[a-z]+$/i.test(v) && SL_COLOR_NAMES.has(v.toLowerCase())) return `<span style="color:${v.toLowerCase()}">`;
+    return null;
+  }
+  if (tag === "size") {
+    const n = parseInt(String(value || ""), 10);
+    if (!Number.isFinite(n)) return null;
+    const px = Math.min(72, Math.max(8, n));
+    return `<span style="font-size:${px}px;line-height:1.6">`;
+  }
+  if (tag === "align") {
+    const v = String(value || "").toLowerCase();
+    if (!["left", "center", "right", "justify"].includes(v)) return null;
+    return `<span style="display:block;text-align:${v}">`;
+  }
+  if (tag === "indent") {
+    const n = parseInt(String(value || "0"), 10);
+    if (!Number.isFinite(n)) return null;
+    const em = Math.min(20, Math.max(0, n));
+    return `<span style="display:inline-block;padding-left:${em}em">`;
+  }
+  if (tag === "b") return "<b>";
+  if (tag === "i") return "<i>";
+  if (tag === "u") return "<u>";
+  if (tag === "s") return "<s>";
+  if (tag === "mark") return "<mark>";
+  return null;
+}
+
+function slRich(input) {
+  const raw = String(input ?? "").replace(/\\n/g, "\n");
+  const re = /<(\/?)(color|size|b|i|u|s|br|mark|align|indent)(?:=([^>]*))?>/gi;
+  const stack = [];
+  let out = "";
+  let last = 0;
+  let m;
+
+  const closeFor = (tag) => (tag === "br" ? "" : tag === "b" ? "</b>" : tag === "i" ? "</i>" : tag === "u" ? "</u>" : tag === "s" ? "</s>" : tag === "mark" ? "</mark>" : "</span>");
+
+  while ((m = re.exec(raw))) {
+    out += slEscapeText(raw.slice(last, m.index));
+    last = m.index + m[0].length;
+
+    const closing = m[1] === "/";
+    const tag = m[2].toLowerCase();
+    const value = m[3];
+
+    if (tag === "br") { out += "<br>"; continue; }
+
+    if (!closing) {
+      const open = slOpenTag(tag, value);
+      if (open) { out += open; stack.push(tag); }
+      continue;
+    }
+
+    // 关闭标签：找到最近的同名标签，关闭其上的所有标签
+    const idx = stack.lastIndexOf(tag);
+    if (idx === -1) continue;
+    while (stack.length > idx) {
+      out += closeFor(stack.pop());
+    }
+  }
+
+  out += slEscapeText(raw.slice(last));
+  while (stack.length) out += closeFor(stack.pop());
+  return out;
+}
+
+function slPlain(input) {
+  return String(input ?? "")
+    .replace(/\\n/g, "\n")
+    .replace(/<\/?[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z");
@@ -290,7 +378,7 @@ function serverCard(server) {
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       ${tags.slice(0, 4).map((t) => `<span class="pill">${esc(t)}</span>`).join("")}
     </div>
-    <div class="muted" style="font-size:13.5px;line-height:1.7;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(server.description || "")}</div>
+    <div class="muted" style="font-size:13.5px;line-height:1.7;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(slPlain(server.description || ""))}</div>
   </a>`;
 }
 
@@ -298,7 +386,7 @@ function feedItem(post) {
   return `<a class="feed-item" href="#/news/${esc(post.slug)}">
     <div class="feed-meta"><span>${fmtDate(post.created_at)}</span><span>·</span><span>更新日志</span></div>
     <h3>${esc(post.title)}</h3>
-    <p>${esc(String(post.excerpt || "").replace(/\n/g, " ")).slice(0, 140)}…</p>
+    <p>${esc(slPlain(post.excerpt || "").slice(0, 140))}…</p>
   </a>`;
 }
 
@@ -308,7 +396,7 @@ function annItem(a) {
     <span class="badge">${isEmergency ? "紧急" : a.pinned ? "置顶" : "公告"}</span>
     <div>
       <h3>${esc(a.title)}</h3>
-      <p>${rich(a.body)}</p>
+      <p class="sl-rich">${slRich(a.body)}</p>
       <div class="dim mt-2" style="font-size:12px">${fmtDate(a.created_at)}</div>
     </div>
   </article>`;
@@ -348,7 +436,7 @@ async function viewServer(slug) {
           </div>
           <span class="pill ${live ? "ok" : ""}">${esc(players)}</span>
         </div>
-        <div class="muted" style="line-height:1.85;white-space:pre-line">${esc(server.description || "")}</div>
+        <div class="muted sl-rich" style="line-height:1.85">${slRich(server.description || "")}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">${tags.map((t) => `<span class="pill">${esc(t)}</span>`).join("")}</div>
         <div class="row mt-2">
           <button class="btn primary" data-copy="${esc(server.address + ":" + server.port)}">复制连接地址</button>
@@ -385,7 +473,7 @@ async function viewPost(slug) {
       <h1 style="margin-top:12px">${esc(p.title)}</h1>
       <p>${fmtDate(p.created_at)}${p.updated_at ? " · 更新于 " + fmtDate(p.updated_at) : ""}</p>
     </div>
-    <article class="card" style="line-height:1.95;white-space:pre-wrap;font-size:15.5px">${rich(p.body)}</article>
+    <article class="card sl-rich" style="line-height:1.95;font-size:15.5px">${slRich(p.body)}</article>
     <section class="section">
       <div class="section-head"><h2>评论</h2><span class="hint">${state.user ? "" : "登录后可评论"}</span></div>
       ${commentsSection("post", p.id)}
