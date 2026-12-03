@@ -686,6 +686,9 @@ async function viewAccount() {
             <div class="row" style="margin-top:8px">
               ${["🐙", "🎖️", "🦊", "🐱", "🌸", "🫧", "⭐", "🦉", "🍥", "🧊"].map((e) => `<button type="button" class="btn sm" data-avatar="${e}">${e}</button>`).join("")}
             </div>
+            <div class="hint-black" style="margin-top:10px">
+              没有图床？可以先在 <a href="https://pictureurl.com/" target="_blank" rel="noopener">https://pictureurl.com/</a> 上传头像图片，再把图片直链粘贴到上面的输入框。
+            </div>
           </div>
         </div>
         <button class="btn primary" type="submit">保存头像</button>
