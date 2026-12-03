@@ -145,6 +145,153 @@ function httpError(status, message) {
   return err;
 }
 
+/* ---------------- 第三方登录（OAuth） ---------------- */
+
+function oauthConfig(env, provider) {
+  const map = {
+    github: {
+      clientId: env.GITHUB_CLIENT_ID,
+      clientSecret: env.GITHUB_CLIENT_SECRET,
+      authorize: "https://github.com/login/oauth/authorize",
+      tokenUrl: "https://github.com/login/oauth/access_token",
+      scope: "read:user user:email",
+    },
+    google: {
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: "https://oauth2.googleapis.com/token",
+      scope: "openid email profile",
+    },
+  };
+  const cfg = map[provider];
+  if (!cfg || !cfg.clientId || !cfg.clientSecret) return null;
+  return cfg;
+}
+
+function oauthStateCookie(state) {
+  return `hp_oauth_state=${encodeURIComponent(state)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=900`;
+}
+
+function clearOAuthStateCookie() {
+  return `hp_oauth_state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+async function oauthProfile(provider, code, redirectUri, cfg) {
+  if (provider === "github") {
+    const tokenRes = await fetch(cfg.tokenUrl, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        code,
+        redirect_uri: redirectUri,
+      }),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenData.access_token) throw new Error("GitHub 授权失败");
+
+    const headers = { authorization: `Bearer ${tokenData.access_token}`, "user-agent": "huangpu-site" };
+    const user = await (await fetch("https://api.github.com/user", { headers })).json();
+
+    let email = user.email;
+    if (!email) {
+      const emails = await (await fetch("https://api.github.com/user/emails", { headers })).json();
+      const primary = Array.isArray(emails) ? emails.find((e) => e.primary) || emails[0] : null;
+      email = primary?.email || null;
+    }
+
+    return {
+      sub: String(user.id),
+      username: user.login || user.name || `github_${user.id}`,
+      email: email || null,
+      display: user.name || user.login || `github_${user.id}`,
+    };
+  }
+
+  if (provider === "google") {
+    const body = new URLSearchParams({
+      code,
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    });
+    const tokenRes = await fetch(cfg.tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenData.access_token) throw new Error("Google 授权失败");
+
+    const info = await (await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { authorization: `Bearer ${tokenData.access_token}` },
+    })).json();
+
+    return {
+      sub: String(info.sub),
+      username: info.name || info.email || `google_${info.sub}`,
+      email: info.email || null,
+      display: info.name || info.email || `google_${info.sub}`,
+    };
+  }
+
+  throw new Error("不支持的登录方式");
+}
+
+async function uniqueUsername(env, base) {
+  let name = String(base || "user")
+    .replace(/[^\w\u4e00-\u9fa5.\- ]/g, "")
+    .trim()
+    .slice(0, 16) || "user";
+
+  for (let i = 0; i < 50; i++) {
+    const candidate = i === 0 ? name : `${name}${i + 1}`;
+    const hit = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(candidate).first();
+    if (!hit) return candidate;
+  }
+  return `${name}${Date.now().toString(36).slice(-4)}`;
+}
+
+async function loginOrCreateOAuthUser(env, provider, profile) {
+  const linked = await env.DB.prepare(
+    "SELECT user_id FROM oauth_accounts WHERE provider = ? AND sub = ?"
+  ).bind(provider, profile.sub).first();
+
+  if (linked) {
+    return await env.DB.prepare(
+      "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
+    ).bind(linked.user_id).first();
+  }
+
+  let user = null;
+  if (profile.email) {
+    user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(profile.email.toLowerCase()).first();
+  }
+
+  if (!user) {
+    const username = await uniqueUsername(env, profile.username);
+    const email = (profile.email || `${provider}_${profile.sub}@oauth.local`).toLowerCase();
+    const owners = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").first();
+    const role = (owners?.n || 0) === 0 ? "owner" : "user";
+
+    const inserted = await env.DB.prepare(
+      "INSERT INTO users (email, username, password_hash, role, email_verified, oauth_provider, oauth_sub) " +
+      "VALUES (?, ?, ?, ?, 1, ?, ?) RETURNING id"
+    ).bind(email, username, `oauth$${provider}`, role, provider, profile.sub).first();
+
+    user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(inserted.id).first();
+  }
+
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO oauth_accounts (user_id, provider, sub) VALUES (?, ?, ?)"
+  ).bind(user.id, provider, profile.sub).run();
+
+  return user;
+}
+
 /* ---------------- 邮箱验证 ---------------- */
 
 function mailConfigured(env) {
@@ -322,6 +469,69 @@ export async function onRequest(context) {
   try {
     const user = await currentUser(request, env);
 
+    /* ---- 第三方登录 ---- */
+    if (segments[0] === "auth" && segments[1] === "oauth" && segments[2]) {
+      const provider = String(segments[2]).toLowerCase();
+      const cfg = oauthConfig(env, provider);
+      const isCallback = segments[3] === "callback";
+
+      if (!cfg) {
+        return json({ error: "该登录方式暂未配置（缺少 Client ID/Secret）" }, 503);
+      }
+
+      const redirectUri = `${url.origin}/api/auth/oauth/${provider}/callback`;
+
+      if (!isCallback) {
+        const state = randomToken();
+        const authorize = new URL(cfg.authorize);
+        authorize.searchParams.set("client_id", cfg.clientId);
+        authorize.searchParams.set("redirect_uri", redirectUri);
+        authorize.searchParams.set("response_type", "code");
+        authorize.searchParams.set("scope", cfg.scope);
+        authorize.searchParams.set("state", state);
+        if (provider === "google") {
+          authorize.searchParams.set("access_type", "online");
+          authorize.searchParams.set("prompt", "select_account");
+        }
+        return new Response(null, {
+          status: 302,
+          headers: { location: authorize.toString(), "set-cookie": oauthStateCookie(`${provider}:${state}`) },
+        });
+      }
+
+      // callback
+      const code = url.searchParams.get("code");
+      const state = url.searchParams.get("state") || "";
+      const cookieState = parseCookies(request).hp_oauth_state || "";
+      if (!code) throw httpError(400, "缺少授权码");
+      if (cookieState !== `${provider}:${state}`) throw httpError(400, "登录状态校验失败，请重新发起登录");
+
+      const profile = await oauthProfile(provider, code, redirectUri, cfg);
+      const account = await loginOrCreateOAuthUser(env, provider, profile);
+
+      if (account.banned_at) {
+        return new Response("<h3>该账号已被封禁</h3>", { status: 403, headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+
+      const token = await createSession(env, account.id);
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: "/#/account?login=ok",
+          "set-cookie": sessionCookie(token),
+        },
+      });
+    }
+
+    if (path === "/auth/providers" && method === "GET") {
+      return json({
+        github: !!oauthConfig(env, "github"),
+        google: !!oauthConfig(env, "google"),
+        qq: false,
+        wechat: false,
+      });
+    }
+
     /* ---- 认证 ---- */
     if (path === "/auth/me" && method === "GET") {
       return json({ user });
@@ -345,7 +555,7 @@ export async function onRequest(context) {
       const owners = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").first();
       const role = (total?.n || 0) === 0 || (owners?.n || 0) === 0 ? "owner" : "user";
 
-      const needVerify = mailConfigured(env);
+      const needVerify = false; // 2026-12-03：改用第三方登录，邮箱不再强制验证
       const verifyToken = needVerify ? randomToken() : null;
       const verifyExpires = needVerify ? new Date(Date.now() + 24 * 3600 * 1000).toISOString() : null;
 
@@ -628,7 +838,6 @@ export async function onRequest(context) {
 
     if (path === "/comments" && method === "POST") {
       const me = requireLogin(user);
-      if (!me.email_verified) throw httpError(403, "请先验证邮箱后再发表评论");
       if (me.muted_at) throw httpError(403, "你已被禁言" + (me.mute_reason ? `：${me.mute_reason}` : ""));
       const body = await request.json();
       const type = body.target_type;

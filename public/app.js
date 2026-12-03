@@ -7,6 +7,7 @@ const state = {
   emergency: [],
   stats: null,
   settings: {},
+  providers: {},
   adminTab: "users",
 };
 
@@ -56,6 +57,11 @@ function applySettings(raw) {
   root.style.setProperty("--bg-photo-blur", `${photoBlur}px`);
   root.style.setProperty("--glass-blur", `${glassBlur}px`);
   root.style.setProperty("--glass-alpha", String(glassAlpha));
+}
+
+async function loadProviders() {
+  try { state.providers = await api("/auth/providers"); }
+  catch { state.providers = {}; }
 }
 
 async function loadSettings() {
@@ -140,7 +146,7 @@ async function boot() {
     state.user = me.user;
   } catch { state.user = null; }
 
-  await Promise.all([refreshEmergency(), refreshStats(), loadSettings()]);
+  await Promise.all([refreshEmergency(), refreshStats(), loadSettings(), loadProviders()]);
 
   window.addEventListener("hashchange", render);
   setInterval(() => { refreshEmergency(); }, 60000);
@@ -412,9 +418,29 @@ async function viewQuery(q) {
     <div class="section" id="query-results">${q ? loading() : ""}</div>`;
 }
 
+function oauthButtons() {
+  const p = state.providers || {};
+  const item = (key, label, icon, enabled, note) => enabled
+    ? `<a class="btn" href="/api/auth/oauth/${key}">${icon} ${label}</a>`
+    : `<button class="btn" type="button" disabled title="${esc(note)}">${icon} ${label}</button>`;
+
+  return `<div class="stack" style="gap:12px">
+    <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">第三方登录</div>
+    <div class="row">
+      ${item("github", "GitHub 登录", "🐙", p.github, "需要在 Worker 配置 GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET")}
+      ${item("google", "Google 登录", "🔵", p.google, "需要在 Worker 配置 GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")}
+      ${item("qq", "QQ 登录", "🐧", false, "QQ 互联需要已备案域名与企业/个人开发者资质，暂未开放")}
+      ${item("wechat", "微信登录", "🟢", false, "微信网站应用需要企业资质与审核，暂未开放")}
+    </div>
+    <div class="hint">第三方登录会自动创建账号，无需邮箱验证；QQ / 微信受资质限制暂未接入。</div>
+  </div>`;
+}
+
 async function viewLogin() {
-  return `<div class="page-head"><h1>登录</h1><p>登录后可评论、修改用户名。</p></div>
+  return `<div class="page-head"><h1>登录</h1><p>支持邮箱密码与第三方账号登录。</p></div>
+    <div class="card" style="max-width:520px;margin-bottom:18px">${oauthButtons()}</div>
     <form class="card form" id="login-form" style="max-width:460px">
+      <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">邮箱登录</div>
       <div class="field"><label>邮箱</label><input class="input" name="email" type="email" required /></div>
       <div class="field"><label>密码</label><input class="input" name="password" type="password" required /></div>
       <button class="btn primary" type="submit">登录</button>
@@ -423,14 +449,15 @@ async function viewLogin() {
 }
 
 async function viewRegister() {
-  return `<div class="page-head"><h1>注册</h1><p>注册后需要验证邮箱才能发表评论。</p></div>
+  return `<div class="page-head"><h1>注册</h1><p>可直接用第三方账号登录，也可以使用邮箱注册。</p></div>
+    <div class="card" style="max-width:520px;margin-bottom:18px">${oauthButtons()}</div>
     <form class="card form" id="register-form" style="max-width:460px">
+      <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">邮箱注册</div>
       <div class="field"><label>邮箱</label><input class="input" name="email" type="email" required /></div>
       <div class="field"><label>用户名</label><input class="input" name="username" required minlength="2" maxlength="20" /></div>
       <div class="field"><label>密码（至少 6 位）</label><input class="input" name="password" type="password" minlength="6" required /></div>
       <button class="btn primary" type="submit">创建账号</button>
       <p class="hint">已有账号？<a href="#/login" style="color:var(--accent)">登录</a></p>
-      <p class="hint">提交后会向邮箱发送验证链接（24 小时内有效）。</p>
     </form>`;
 }
 
@@ -463,17 +490,6 @@ async function viewAccount() {
         <div class="field"><label>新密码</label><input class="input" name="newPassword" type="password" minlength="6" required /></div>
         <button class="btn" type="submit">更新密码</button>
       </form>
-    </div>
-    <div class="card mt-4">
-      <div class="between">
-        <div>
-          <b>邮箱验证</b>
-          <div class="hint" style="margin-top:4px">${u.email_verified ? "已通过验证" : "尚未验证，验证后才能发表评论"}</div>
-        </div>
-        ${u.email_verified
-          ? '<span class="pill ok">已验证</span>'
-          : '<button class="btn sm primary" id="resend-verify">重新发送验证邮件</button>'}
-      </div>
     </div>
     ${u.muted_at ? `<div class="card mt-4" style="border-color:rgba(255,181,69,.4)">你已被禁言：${esc(u.mute_reason || "")}</div>` : ""}`;
 }
@@ -643,13 +659,8 @@ function bindPage(page, segments, query) {
       try {
         const data = await api("/auth/register", { method: "POST", body: { email: form.email.value, username: form.username.value, password: form.password.value } });
         state.user = data.user;
-        if (data.needsVerification) {
-          toast("注册成功，验证邮件已发送，请查收邮箱");
-          go("/account");
-        } else {
-          toast("注册成功，欢迎，" + data.user.username);
-          go("/");
-        }
+        toast("注册成功，欢迎，" + data.user.username);
+        go("/");
         render();
       } catch (err) { toast(err.message, "err"); }
     };
@@ -666,14 +677,6 @@ function bindPage(page, segments, query) {
         render();
       } catch (err) { toast(err.message, "err"); }
     };
-    const resend = document.getElementById("resend-verify");
-    if (resend) resend.onclick = async () => {
-      try {
-        await api("/auth/resend", { method: "POST", body: {} });
-        toast("验证邮件已重新发送");
-      } catch (err) { toast(err.message, "err"); }
-    };
-
     const pf = document.getElementById("password-form");
     if (pf) pf.onsubmit = async (e) => {
       e.preventDefault();

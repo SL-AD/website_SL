@@ -46,3 +46,24 @@ curl -X PUT "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/workers/
 仓库本身仍然是 Pages 结构（`public/` + `functions/`）。如果以后想用 Pages：
 - 连接 Git 仓库 → Framework None → Build command 留空 → Output `public`
 - 绑定 D1 `DB` 后即可；届时可把自定义域名切回 Pages 项目。
+
+
+## 第三方登录（OAuth）
+
+已支持 GitHub / Google 登录（自动建号、无需邮箱验证）。需要在 Worker 上配置环境变量（加密变量）：
+
+| 变量 | 说明 |
+|---|---|
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth App |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth 客户端 |
+
+回调地址（填到对应平台）：
+
+```
+https://huangpujunxiao.us.ci/api/auth/oauth/github/callback
+https://huangpujunxiao.us.ci/api/auth/oauth/google/callback
+```
+
+配置后 `GET /api/auth/providers` 会返回 `{"github":true,"google":true}`，登录页按钮自动可用。
+
+QQ / 微信登录需要**已备案域名 + 企业/个人开发者资质**（微信网站应用还需企业认证），当前域名无法申请，暂未开放。
