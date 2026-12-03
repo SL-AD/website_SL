@@ -135,7 +135,12 @@ function slOpenTag(tag, value) {
 }
 
 function slRich(input) {
-  const raw = String(input ?? "").replace(/\\n/g, "\n");
+  // 换行兼容：真实换行、\n（反斜杠 n）、/n（用户常写的斜杠 n）都转成换行
+  // 先把 URL 里的 / 临时替换掉，避免 /news 之类被误伤
+  let raw = String(input ?? "").replace(/\r\n/g, "\n");
+  raw = raw.replace(/(https?:\/\/[^\s]+)/g, (m) => m.replace(/\//g, "\u0001"));
+  raw = raw.replace(/\\n/g, "\n").replace(/\/n/g, "\n");
+  raw = raw.replace(/\u0001/g, "/");
   const re = /<(\/?)(color|size|b|i|u|s|br|mark|align|indent)(?:=([^>]*))?>/gi;
   const stack = [];
   let out = "";
