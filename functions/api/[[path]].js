@@ -483,6 +483,15 @@ export async function onRequest(context) {
 
       if (!isCallback) {
         const state = randomToken();
+        const bind = url.searchParams.get("bind") === "1";
+        let mode = "login";
+        let uid = 0;
+        if (bind) {
+          const me = requireLogin(user);
+          mode = "bind";
+          uid = me.id;
+        }
+
         const authorize = new URL(cfg.authorize);
         authorize.searchParams.set("client_id", cfg.clientId);
         authorize.searchParams.set("redirect_uri", redirectUri);
@@ -495,18 +504,43 @@ export async function onRequest(context) {
         }
         return new Response(null, {
           status: 302,
-          headers: { location: authorize.toString(), "set-cookie": oauthStateCookie(`${provider}:${state}`) },
+          headers: { location: authorize.toString(), "set-cookie": oauthStateCookie(`${provider}|${state}|${mode}|${uid}`) },
         });
       }
 
       // callback
       const code = url.searchParams.get("code");
       const state = url.searchParams.get("state") || "";
-      const cookieState = parseCookies(request).hp_oauth_state || "";
+      const cookieRaw = parseCookies(request).hp_oauth_state || "";
       if (!code) throw httpError(400, "缺少授权码");
-      if (cookieState !== `${provider}:${state}`) throw httpError(400, "登录状态校验失败，请重新发起登录");
+
+      const parts = decodeURIComponent(cookieRaw).split("|");
+      const [cookieProvider, cookieState, mode = "login", uidRaw = "0"] = parts;
+      if (cookieProvider !== provider || cookieState !== state) {
+        throw httpError(400, "登录状态校验失败，请重新发起登录");
+      }
 
       const profile = await oauthProfile(provider, code, redirectUri, cfg);
+
+      if (mode === "bind") {
+        const me = requireLogin(user);
+        if (me.id !== Number(uidRaw)) throw httpError(400, "绑定状态失效，请重试");
+
+        const linked = await env.DB.prepare(
+          "SELECT user_id FROM oauth_accounts WHERE provider = ? AND sub = ?"
+        ).bind(provider, profile.sub).first();
+        if (linked && linked.user_id !== me.id) throw httpError(409, "该第三方账号已绑定到其他用户");
+
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO oauth_accounts (user_id, provider, sub) VALUES (?, ?, ?)"
+        ).bind(me.id, provider, profile.sub).run();
+
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/#/account?bind=ok", "set-cookie": clearOAuthStateCookie() },
+        });
+      }
+
       const account = await loginOrCreateOAuthUser(env, provider, profile);
 
       if (account.banned_at) {
@@ -523,12 +557,38 @@ export async function onRequest(context) {
       });
     }
 
+    if (path === "/auth/bindings" && method === "GET") {
+      const me = requireLogin(user);
+      const rows = await env.DB.prepare(
+        "SELECT provider, created_at FROM oauth_accounts WHERE user_id = ? ORDER BY provider"
+      ).bind(me.id).all();
+      return json({ bindings: rows.results || [] });
+    }
+
+    if (segments[0] === "auth" && segments[1] === "oauth" && segments[2] && method === "DELETE") {
+      const me = requireLogin(user);
+      const provider = String(segments[2]).toLowerCase();
+
+      const row = await env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(me.id).first();
+      const hasPassword = row && !String(row.password_hash).startsWith("oauth$");
+
+      const countRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM oauth_accounts WHERE user_id = ?"
+      ).bind(me.id).first();
+
+      if (!hasPassword && (countRow?.n || 0) <= 1) {
+        throw httpError(400, "至少需要保留一种登录方式（密码或其它第三方账号）");
+      }
+
+      await env.DB.prepare("DELETE FROM oauth_accounts WHERE user_id = ? AND provider = ?")
+        .bind(me.id, provider).run();
+      return json({ ok: true });
+    }
+
     if (path === "/auth/providers" && method === "GET") {
       return json({
         github: !!oauthConfig(env, "github"),
         google: !!oauthConfig(env, "google"),
-        qq: false,
-        wechat: false,
       });
     }
 
@@ -985,6 +1045,41 @@ export async function onRequest(context) {
         "SELECT id, email, username, role, email_verified, created_at, banned_at, ban_reason, muted_at, mute_reason FROM users WHERE id = ?"
       ).bind(id).first();
       return json({ user: fresh });
+    }
+
+    /* ---- 意见反馈 ---- */
+    if (path === "/feedback" && method === "POST") {
+      const body = await request.json();
+      const steamId = String(body.steam_id || "").replace(/\s/g, "");
+      const content = cleanText(body.content, 2000);
+      const contact = cleanText(body.contact, 120);
+      const category = ["suggestion", "bug", "report", "other"].includes(body.category) ? body.category : "suggestion";
+
+      if (!/^7656119\d{10}$/.test(steamId)) throw httpError(400, "请输入正确的 Steam64 ID（17 位，7656119 开头）");
+      if (!content) throw httpError(400, "反馈内容不能为空");
+
+      const row = await env.DB.prepare(
+        "INSERT INTO feedback (user_id, steam_id, contact, category, content) VALUES (?, ?, ?, ?, ?) RETURNING id"
+      ).bind(user?.id ?? null, steamId, contact, category, content).first();
+
+      return json({ ok: true, id: row?.id });
+    }
+
+    if (path === "/feedback" && method === "GET") {
+      requireStaff(user);
+      const rows = await env.DB.prepare(
+        "SELECT * FROM feedback ORDER BY created_at DESC LIMIT 300"
+      ).all();
+      return json({ feedback: rows.results || [] });
+    }
+
+    if (segments[0] === "feedback" && segments[1] && method === "PATCH") {
+      requireStaff(user);
+      const id = Number(segments[1]);
+      const body = await request.json();
+      const status = body.status === "resolved" ? "resolved" : "open";
+      await env.DB.prepare("UPDATE feedback SET status = ? WHERE id = ?").bind(status, id).run();
+      return json({ ok: true });
     }
 
     /* ---- 统计 ---- */

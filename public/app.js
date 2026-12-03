@@ -282,6 +282,7 @@ function navHTML() {
       <a class="nav-link ${active("news")}" href="#/news">更新</a>
       <a class="nav-link ${active("announcements")}" href="#/announcements">公告</a>
       <a class="nav-link ${active("query")}" href="#/query">查询</a>
+      <a class="nav-link ${active("feedback")}" href="#/feedback">反馈</a>
       ${user ? `<div class="nav-user">
           <a class="nav-link ${active("account")}" href="#/account">
             <span class="avatar">${esc((user.username || "?").slice(0, 1).toUpperCase())}</span>
@@ -517,11 +518,42 @@ function oauthButtons() {
     <div class="row">
       ${item("github", "GitHub 登录", "🐙", p.github, "需要在 Worker 配置 GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET")}
       ${item("google", "Google 登录", "🔵", p.google, "需要在 Worker 配置 GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")}
-      ${item("qq", "QQ 登录", "🐧", false, "QQ 互联需要已备案域名与企业/个人开发者资质，暂未开放")}
-      ${item("wechat", "微信登录", "🟢", false, "微信网站应用需要企业资质与审核，暂未开放")}
     </div>
-    <div class="hint">第三方登录会自动创建账号，无需邮箱验证；QQ / 微信受资质限制暂未接入。</div>
+    <div class="hint">第三方登录会自动创建账号；已注册用户可在「我的账号」里绑定 / 解绑。</div>
   </div>`;
+}
+
+async function viewFeedback() {
+  return `<div class="page-head"><h1>意见反馈</h1>
+      <p>提交建议、Bug 或举报。需要填写你的 Steam64 ID，方便管理员定位账号。</p></div>
+    <div class="grid two">
+      <form class="card form" id="feedback-form">
+        <div class="field"><label>Steam64 ID（必填）</label>
+          <input class="input mono" name="steam_id" placeholder="76561198944337308" required pattern="7656119[0-9]{10}" />
+          <div class="hint">17 位数字，7656119 开头；可在游戏内控制台输入 <code>info</code> 或 Steam 个人资料链接里找到。</div>
+        </div>
+        <div class="field"><label>联系方式（QQ / 邮箱，可选）</label><input class="input" name="contact" maxlength="120" /></div>
+        <div class="field"><label>类型</label>
+          <select class="input" name="category">
+            <option value="suggestion">功能建议</option>
+            <option value="bug">Bug 反馈</option>
+            <option value="report">玩家举报</option>
+            <option value="other">其它</option>
+          </select>
+        </div>
+        <div class="field"><label>内容</label><textarea class="input" name="content" maxlength="2000" required placeholder="描述越具体越好：时间、服务器、角色、复现步骤…"></textarea></div>
+        <button class="btn primary" type="submit">提交反馈</button>
+        <p class="hint">提交后会进入后台，由管理员处理；处理结果不会自动通知。</p>
+      </form>
+      <div class="card stack">
+        <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">怎么找 Steam64 ID</div>
+        <div class="hint" style="line-height:1.9">
+          1. 打开 Steam 个人资料 → 编辑资料 → 自定义 URL 旁的“Steam ID”；<br/>
+          2. 或使用 steamid.io / steamidfinder 等工具转换；<br/>
+          3. 服务器控制台执行 <code>list</code> 也会显示玩家 UserID。
+        </div>
+      </div>
+    </div>`;
 }
 
 async function viewLogin() {
@@ -565,6 +597,13 @@ async function viewVerify(token) {
 async function viewAccount() {
   if (!state.user) { go("/login"); return ""; }
   const u = state.user;
+
+  let bindings = [];
+  try {
+    const data = await api("/auth/bindings");
+    bindings = data.bindings || [];
+  } catch { bindings = []; }
+  const linked = new Map(bindings.map((b) => [b.provider, b.created_at]));
   return `<div class="page-head"><h1>账号</h1><p>${esc(u.email)} · 注册于 ${fmtDate(u.created_at)}</p></div>
     <div class="grid two">
       <form class="card form" id="username-form">
@@ -579,6 +618,26 @@ async function viewAccount() {
         <button class="btn" type="submit">更新密码</button>
       </form>
     </div>
+    <div class="card mt-4">
+      <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">第三方账号绑定</div>
+      <div class="stack mt-2" style="gap:12px">
+        ${["github", "google"].map((provider) => {
+          const name = provider === "github" ? "GitHub" : "Google";
+          const icon = provider === "github" ? "🐙" : "🔵";
+          const enabled = !!(state.providers || {})[provider];
+          const isLinked = linked.has(provider);
+          if (!enabled) {
+            return `<div class="between"><div>${icon} ${name}<div class="hint">未配置（缺少 Client ID / Secret）</div></div><span class="pill">不可用</span></div>`;
+          }
+          return `<div class="between">
+            <div>${icon} ${name}<div class="hint">${isLinked ? "已绑定 · " + fmtDate(linked.get(provider)) : "未绑定"}</div></div>
+            ${isLinked
+              ? `<button class="btn sm danger" data-unbind="${provider}">解绑</button>`
+              : `<a class="btn sm primary" href="/api/auth/oauth/${provider}?bind=1">绑定</a>`}
+          </div>`;
+        }).join("")}
+      </div>
+    </div>
     ${u.muted_at ? `<div class="card mt-4" style="border-color:rgba(255,181,69,.4)">你已被禁言：${esc(u.mute_reason || "")}</div>` : ""}`;
 }
 
@@ -589,7 +648,7 @@ async function viewAdmin() {
 
   return `<div class="page-head"><h1>后台</h1><p>当前身份：<b>${isOwner ? "持有者" : "管理员"}</b>。封禁会立即踢下线，禁言会阻止评论。</p></div>
     <div class="tabs">
-      ${tabBtn("users", "用户", tab)}${tabBtn("announcements", "公告", tab)}${tabBtn("posts", "更新", tab)}${tabBtn("servers", "服务器", tab)}${tabBtn("appearance", "外观", tab)}
+      ${tabBtn("users", "用户", tab)}${tabBtn("announcements", "公告", tab)}${tabBtn("posts", "更新", tab)}${tabBtn("servers", "服务器", tab)}${tabBtn("feedback", "反馈", tab)}${tabBtn("appearance", "外观", tab)}
     </div>
     <div id="admin-body">${loading()}</div>`;
 }
@@ -659,6 +718,7 @@ async function render() {
     else if (page === "news" && segments[1]) content = await viewPost(decodeURIComponent(segments[1]));
     else if (page === "announcements") content = await viewAnnouncements();
     else if (page === "query") content = await viewQuery(query.get("q") || "");
+    else if (page === "feedback") content = await viewFeedback();
     else if (page === "login") content = await viewLogin();
     else if (page === "register") content = await viewRegister();
     else if (page === "account") content = await viewAccount();
@@ -755,6 +815,20 @@ function bindPage(page, segments, query) {
   }
 
   if (page === "account" && state.user) {
+    if (query.get("bind") === "ok") toast("第三方账号已绑定");
+
+    document.querySelectorAll("[data-unbind]").forEach((btn) => {
+      btn.onclick = async () => {
+        const provider = btn.dataset.unbind;
+        if (!confirm("确定解绑该第三方账号？")) return;
+        try {
+          await api(`/auth/oauth/${provider}`, { method: "DELETE" });
+          toast("已解绑");
+          render();
+        } catch (err) { toast(err.message, "err"); }
+      };
+    });
+
     const uf = document.getElementById("username-form");
     if (uf) uf.onsubmit = async (e) => {
       e.preventDefault();
@@ -772,6 +846,23 @@ function bindPage(page, segments, query) {
         await api("/auth/me", { method: "PATCH", body: { currentPassword: pf.currentPassword.value, newPassword: pf.newPassword.value } });
         pf.reset();
         toast("密码已更新");
+      } catch (err) { toast(err.message, "err"); }
+    };
+  }
+
+  if (page === "feedback") {
+    const form = document.getElementById("feedback-form");
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const steam = form.steam_id.value.trim();
+      if (!/^7656119\d{10}$/.test(steam)) { toast("Steam64 ID 格式不正确", "err"); return; }
+      try {
+        await api("/feedback", {
+          method: "POST",
+          body: { steam_id: steam, contact: form.contact.value.trim(), category: form.category.value, content: form.content.value.trim() },
+        });
+        form.reset();
+        toast("反馈已提交，感谢！");
       } catch (err) { toast(err.message, "err"); }
     };
   }
@@ -981,6 +1072,43 @@ async function renderAdminBody() {
         };
       });
     }
+    if (tab === "feedback") {
+      const data = await api("/feedback");
+      const list = data.feedback || [];
+      const label = { suggestion: "功能建议", bug: "Bug 反馈", report: "玩家举报", other: "其它" };
+      box.innerHTML = `<div class="card">
+        <div class="between" style="margin-bottom:12px">
+          <h2 style="margin:0;font-size:18px">意见反馈（${list.length}）</h2>
+          <span class="hint">未处理 ${list.filter((f) => f.status !== "resolved").length} 条</span>
+        </div>
+        <div style="overflow:auto"><table class="table">
+          <thead><tr><th>ID</th><th>Steam64</th><th>类型</th><th>内容</th><th>联系方式</th><th>时间</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>${list.map((f) => `<tr>
+            <td class="mono">${f.id}</td>
+            <td class="mono">${esc(f.steam_id)}</td>
+            <td>${esc(label[f.category] || f.category)}</td>
+            <td style="max-width:420px;white-space:pre-wrap;line-height:1.6">${esc(f.content)}</td>
+            <td class="muted">${esc(f.contact || "-")}</td>
+            <td class="dim" style="white-space:nowrap">${fmtDate(f.created_at)}</td>
+            <td>${f.status === "resolved" ? '<span class="pill ok">已处理</span>' : '<span class="pill warn">待处理</span>'}</td>
+            <td><button class="btn sm" data-fb="${f.id}" data-status="${f.status}">${f.status === "resolved" ? "重新打开" : "标记已处理"}</button></td>
+          </tr>`).join("") || '<tr><td colspan="8" class="empty">暂无反馈</td></tr>'}</tbody>
+        </table></div>
+      </div>`;
+
+      box.querySelectorAll("[data-fb]").forEach((btn) => {
+        btn.onclick = async () => {
+          const id = Number(btn.dataset.fb);
+          const next = btn.dataset.status === "resolved" ? "open" : "resolved";
+          try {
+            await api(`/feedback/${id}`, { method: "PATCH", body: { status: next } });
+            toast("已更新");
+            renderAdminBody();
+          } catch (err) { toast(err.message, "err"); }
+        };
+      });
+    }
+
     if (tab === "appearance") {
       const cfg = { ...DEFAULT_SETTINGS, ...(state.settings || {}) };
       box.innerHTML = `<div class="grid two">
