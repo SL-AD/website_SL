@@ -179,9 +179,13 @@ function slRich(input) {
 }
 
 function slPlain(input) {
-  return String(input ?? "")
-    .replace(/\\n/g, "\n")
-    .replace(/<\/?[^>]+>/g, "")
+  // 摘要/卡片用纯文本：标签剥掉，/n、\n、真实换行都压成空格
+  let s = String(input ?? "").replace(/\r\n/g, "\n");
+  s = s.replace(/(https?:\/\/[^\s]+)/g, (m) => m.replace(/\//g, "\u0001"));
+  s = s.replace(/\\n/g, " ").replace(/\/n/g, " ");
+  s = s.replace(/\u0001/g, "/");
+  return s
+    .replace(/<\/?[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
