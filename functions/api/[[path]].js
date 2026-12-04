@@ -1070,6 +1070,75 @@ export async function onRequest(context) {
       return json({ user: fresh });
     }
 
+    /* ---- 私信 ---- */
+    if (path === "/messages" && method === "GET") {
+      const me = requireLogin(user);
+      const rows = await env.DB.prepare(
+        "SELECT id, kind, title, body, related_type, related_id, read_at, created_at FROM messages WHERE user_id = ? ORDER BY created_at DESC LIMIT 200"
+      ).bind(me.id).all();
+      const unread = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND read_at IS NULL"
+      ).bind(me.id).first();
+      return json({ messages: rows.results || [], unread: unread?.n || 0 });
+    }
+
+    if (path === "/messages/unread" && method === "GET") {
+      const me = requireLogin(user);
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND read_at IS NULL"
+      ).bind(me.id).first();
+      return json({ unread: row?.n || 0 });
+    }
+
+    if (path === "/messages/read-all" && method === "POST") {
+      const me = requireLogin(user);
+      await env.DB.prepare("UPDATE messages SET read_at = datetime('now') WHERE user_id = ? AND read_at IS NULL")
+        .bind(me.id).run();
+      return json({ ok: true });
+    }
+
+    if (segments[0] === "messages" && segments[1] && segments[2] === "read" && method === "POST") {
+      const me = requireLogin(user);
+      await env.DB.prepare("UPDATE messages SET read_at = datetime('now') WHERE id = ? AND user_id = ?")
+        .bind(Number(segments[1]), me.id).run();
+      return json({ ok: true });
+    }
+
+    /* ---- 意见投稿 ---- */
+    if (path === "/submissions" && method === "POST") {
+      const body = await request.json();
+      const steamId = String(body.steam_id || "").replace(/\s/g, "");
+      const title = cleanText(body.title, 120);
+      const content = cleanText(body.content, 4000);
+
+      if (!/^7656119\d{10}$/.test(steamId)) throw httpError(400, "请输入正确的 Steam64 ID（17 位，7656119 开头）");
+      if (!title) throw httpError(400, "标题不能为空");
+      if (!content) throw httpError(400, "投稿内容不能为空");
+
+      const row = await env.DB.prepare(
+        "INSERT INTO submissions (user_id, steam_id, title, content) VALUES (?, ?, ?, ?) RETURNING id"
+      ).bind(user?.id ?? null, steamId, title, content).first();
+
+      return json({ ok: true, id: row?.id });
+    }
+
+    if (path === "/submissions" && method === "GET") {
+      requireStaff(user);
+      const rows = await env.DB.prepare(
+        "SELECT * FROM submissions ORDER BY created_at DESC LIMIT 300"
+      ).all();
+      return json({ submissions: rows.results || [] });
+    }
+
+    if (segments[0] === "submissions" && segments[1] && method === "PATCH") {
+      requireStaff(user);
+      const id = Number(segments[1]);
+      const body = await request.json();
+      const status = ["open", "replied", "closed"].includes(body.status) ? body.status : "open";
+      await env.DB.prepare("UPDATE submissions SET status = ? WHERE id = ?").bind(status, id).run();
+      return json({ ok: true });
+    }
+
     /* ---- 意见反馈 ---- */
     if (path === "/feedback" && method === "POST") {
       const body = await request.json();
@@ -1102,6 +1171,44 @@ export async function onRequest(context) {
       const body = await request.json();
       const status = body.status === "resolved" ? "resolved" : "open";
       await env.DB.prepare("UPDATE feedback SET status = ? WHERE id = ?").bind(status, id).run();
+      return json({ ok: true });
+    }
+
+    if (segments[0] === "feedback" && segments[1] && segments[2] === "reply" && method === "POST") {
+      requireStaff(user);
+      const id = Number(segments[1]);
+      const body = await request.json();
+      const text = cleanText(body.body, 2000);
+      if (!text) throw httpError(400, "回复内容不能为空");
+
+      const fb = await env.DB.prepare("SELECT * FROM feedback WHERE id = ?").bind(id).first();
+      if (!fb) throw httpError(404, "反馈不存在");
+      if (!fb.user_id) throw httpError(400, "该反馈是未登录提交的，无法私信回复");
+
+      await env.DB.prepare(
+        "INSERT INTO messages (user_id, kind, title, body, related_type, related_id) VALUES (?, 'feedback', ?, ?, 'feedback', ?)"
+      ).bind(fb.user_id, "反馈回复", text, id).run();
+
+      await env.DB.prepare("UPDATE feedback SET status = 'resolved' WHERE id = ?").bind(id).run();
+      return json({ ok: true });
+    }
+
+    if (segments[0] === "submissions" && segments[1] && segments[2] === "reply" && method === "POST") {
+      requireStaff(user);
+      const id = Number(segments[1]);
+      const body = await request.json();
+      const text = cleanText(body.body, 2000);
+      if (!text) throw httpError(400, "回复内容不能为空");
+
+      const sub = await env.DB.prepare("SELECT * FROM submissions WHERE id = ?").bind(id).first();
+      if (!sub) throw httpError(404, "投稿不存在");
+      if (!sub.user_id) throw httpError(400, "该投稿是未登录提交的，无法私信回复");
+
+      await env.DB.prepare(
+        "INSERT INTO messages (user_id, kind, title, body, related_type, related_id) VALUES (?, 'submission', ?, ?, 'submission', ?)"
+      ).bind(sub.user_id, "投稿回复", text, id).run();
+
+      await env.DB.prepare("UPDATE submissions SET status = 'replied' WHERE id = ?").bind(id).run();
       return json({ ok: true });
     }
 

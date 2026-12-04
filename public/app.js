@@ -8,6 +8,7 @@ const state = {
   stats: null,
   settings: {},
   providers: {},
+  unread: 0,
   adminTab: "users",
 };
 
@@ -57,6 +58,12 @@ function applySettings(raw) {
   root.style.setProperty("--bg-photo-blur", `${photoBlur}px`);
   root.style.setProperty("--glass-blur", `${glassBlur}px`);
   root.style.setProperty("--glass-alpha", String(glassAlpha));
+}
+
+async function loadUnread() {
+  if (!state.user) { state.unread = 0; return; }
+  try { const d = await api("/messages/unread"); state.unread = d.unread || 0; }
+  catch { state.unread = 0; }
 }
 
 async function loadProviders() {
@@ -308,7 +315,7 @@ async function boot() {
     state.user = me.user;
   } catch { state.user = null; }
 
-  await Promise.all([refreshEmergency(), refreshStats(), loadSettings(), loadProviders()]);
+  await Promise.all([refreshEmergency(), refreshStats(), loadSettings(), loadProviders(), loadUnread()]);
 
   window.addEventListener("hashchange", render);
   setInterval(() => { refreshEmergency(); }, 60000);
@@ -363,6 +370,8 @@ function navHTML() {
       <a class="nav-link ${active("announcements")}" href="#/announcements">公告</a>
       <a class="nav-link ${active("query")}" href="#/query">查询</a>
       <a class="nav-link ${active("feedback")}" href="#/feedback">反馈</a>
+      <a class="nav-link ${active("submit")}" href="#/submit">投稿</a>
+      ${user ? `<a class="nav-link ${active("messages")}" href="#/messages">私信${state.unread > 0 ? ` <span class="pill bad" style="padding:0 7px">${state.unread}</span>` : ""}</a>` : ""}
       ${user ? `<div class="nav-user">
           <a class="nav-link ${active("account")}" href="#/account">
             ${avatarHTML(user, 32)}
@@ -636,6 +645,50 @@ async function viewFeedback() {
     </div>`;
 }
 
+async function viewMessages() {
+  if (!state.user) { go("/login"); return ""; }
+  try { await api("/messages/read-all", { method: "POST" }); } catch { }
+  state.unread = 0;
+
+  const data = await api("/messages");
+  const list = data.messages || [];
+
+  return `<div class="page-head"><h1>私信</h1><p>管理员对你的反馈 / 投稿的回复都会出现在这里。</p></div>
+    <div class="stack">
+      ${list.map((m) => `<div class="card">
+        <div class="between" style="margin-bottom:8px">
+          <b>${esc(m.title)}</b>
+          <span class="dim" style="font-size:12px">${fmtDate(m.created_at)}</span>
+        </div>
+        <div style="white-space:pre-wrap;line-height:1.8;color:var(--muted)">${esc(m.body)}</div>
+      </div>`).join("") || '<div class="empty">还没有私信。提交反馈或投稿后，管理员的回复会出现在这里。</div>'}
+    </div>`;
+}
+
+async function viewSubmit() {
+  return `<div class="page-head"><h1>意见投稿</h1>
+      <p>投稿长篇建议、玩法设计或内容创意。管理员回复会发送到「私信」。</p></div>
+    <div class="grid two">
+      <form class="card form" id="submit-form">
+        <div class="field"><label>Steam64 ID（必填）</label>
+          <input class="input mono" name="steam_id" placeholder="76561198944337308" required pattern="7656119[0-9]{10}" />
+        </div>
+        <div class="field"><label>标题</label><input class="input" name="title" maxlength="120" required /></div>
+        <div class="field"><label>内容</label><textarea class="input" name="content" maxlength="4000" required style="min-height:220px" placeholder="写清楚你的想法：玩法、数值、实现思路…"></textarea></div>
+        <button class="btn primary" type="submit">提交投稿</button>
+        <p class="hint">${state.user ? "已登录，回复会私信到你账号。" : "未登录也可以投稿，但无法收到私信回复；建议先登录。"}</p>
+      </form>
+      <div class="card stack">
+        <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">说明</div>
+        <div class="hint" style="line-height:1.9">
+          · 投稿会进入后台，管理员处理后可回复；<br/>
+          · 回复统一发送到「私信」；<br/>
+          · 请勿提交违法或人身攻击内容。
+        </div>
+      </div>
+    </div>`;
+}
+
 async function viewLogin() {
   return `<div class="page-head"><h1>登录</h1><p>支持邮箱密码与第三方账号登录。</p></div>
     <div class="card" style="max-width:520px;margin-bottom:18px">${oauthButtons()}</div>
@@ -744,7 +797,7 @@ async function viewAdmin() {
 
   return `<div class="page-head"><h1>后台</h1><p>当前身份：<b>${isOwner ? "持有者" : "管理员"}</b>。封禁会立即踢下线，禁言会阻止评论。</p></div>
     <div class="tabs">
-      ${tabBtn("users", "用户", tab)}${tabBtn("announcements", "公告", tab)}${tabBtn("posts", "更新", tab)}${tabBtn("servers", "服务器", tab)}${tabBtn("feedback", "反馈", tab)}${tabBtn("appearance", "外观", tab)}
+      ${tabBtn("users", "用户", tab)}${tabBtn("announcements", "公告", tab)}${tabBtn("posts", "更新", tab)}${tabBtn("servers", "服务器", tab)}${tabBtn("feedback", "反馈", tab)}${tabBtn("submissions", "投稿", tab)}${tabBtn("appearance", "外观", tab)}
     </div>
     <div id="admin-body">${loading()}</div>`;
 }
@@ -816,6 +869,8 @@ async function render() {
     else if (page === "announcements") content = await viewAnnouncements();
     else if (page === "query") content = await viewQuery(query.get("q") || "");
     else if (page === "feedback") content = await viewFeedback();
+    else if (page === "submit") content = await viewSubmit();
+    else if (page === "messages") content = await viewMessages();
     else if (page === "login") content = await viewLogin();
     else if (page === "register") content = await viewRegister();
     else if (page === "account") content = await viewAccount();
@@ -891,6 +946,7 @@ function bindPage(page, segments, query) {
       try {
         const data = await api("/auth/login", { method: "POST", body: { email: form.email.value, password: form.password.value } });
         state.user = data.user;
+        loadUnread();
         toast("欢迎回来，" + data.user.username);
         go("/");
         render();
@@ -905,6 +961,7 @@ function bindPage(page, segments, query) {
       try {
         const data = await api("/auth/register", { method: "POST", body: { email: form.email.value, username: form.username.value, password: form.password.value } });
         state.user = data.user;
+        loadUnread();
         toast("注册成功，欢迎，" + data.user.username);
         go("/");
         render();
@@ -966,6 +1023,20 @@ function bindPage(page, segments, query) {
         await api("/auth/me", { method: "PATCH", body: { currentPassword: pf.currentPassword.value, newPassword: pf.newPassword.value } });
         pf.reset();
         toast("密码已更新");
+      } catch (err) { toast(err.message, "err"); }
+    };
+  }
+
+  if (page === "submit") {
+    const form = document.getElementById("submit-form");
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const steam = form.steam_id.value.trim();
+      if (!/^7656119\d{10}$/.test(steam)) { toast("Steam64 ID 格式不正确", "err"); return; }
+      try {
+        await api("/submissions", { method: "POST", body: { steam_id: steam, title: form.title.value.trim(), content: form.content.value.trim() } });
+        form.reset();
+        toast("投稿已提交，感谢！");
       } catch (err) { toast(err.message, "err"); }
     };
   }
@@ -1232,7 +1303,7 @@ async function renderAdminBody() {
             <td class="muted">${esc(f.contact || "-")}</td>
             <td class="dim" style="white-space:nowrap">${fmtDate(f.created_at)}</td>
             <td>${f.status === "resolved" ? '<span class="pill ok">已处理</span>' : '<span class="pill warn">待处理</span>'}</td>
-            <td><button class="btn sm" data-fb="${f.id}" data-status="${f.status}">${f.status === "resolved" ? "重新打开" : "标记已处理"}</button></td>
+            <td style="white-space:nowrap"><button class="btn sm" data-fb="${f.id}" data-status="${f.status}">${f.status === "resolved" ? "重新打开" : "标记已处理"}</button>${f.user_id ? `<button class="btn sm primary" data-reply-fb="${f.id}" style="margin-left:6px">回复</button>` : ""}</td>
           </tr>`).join("") || '<tr><td colspan="8" class="empty">暂无反馈</td></tr>'}</tbody>
         </table></div>
       </div>`;
@@ -1247,6 +1318,45 @@ async function renderAdminBody() {
             renderAdminBody();
           } catch (err) { toast(err.message, "err"); }
         };
+      });
+      box.querySelectorAll("[data-reply-fb]").forEach((btn) => {
+        btn.onclick = () => openReplyRow(btn, Number(btn.dataset.replyFb), `/feedback/${btn.dataset.replyFb}/reply`, "反馈回复");
+      });
+    }
+
+    if (tab === "submissions") {
+      const data = await api("/submissions");
+      const list = data.submissions || [];
+      const badge = (s) => s === "replied" ? '<span class="pill ok">已回复</span>' : s === "closed" ? '<span class="pill">已关闭</span>' : '<span class="pill warn">待处理</span>';
+      box.innerHTML = `<div class="card">
+        <div class="between" style="margin-bottom:12px">
+          <h2 style="margin:0;font-size:18px">意见投稿（${list.length}）</h2>
+          <span class="hint">未处理 ${list.filter((f) => f.status === "open").length} 条</span>
+        </div>
+        <div style="overflow:auto"><table class="table">
+          <thead><tr><th>ID</th><th>Steam64</th><th>标题</th><th>内容</th><th>时间</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>${list.map((f) => `<tr>
+            <td class="mono">${f.id}</td>
+            <td class="mono">${esc(f.steam_id)}</td>
+            <td>${esc(f.title)}</td>
+            <td style="max-width:460px;white-space:pre-wrap;line-height:1.6">${esc(f.content)}</td>
+            <td class="dim" style="white-space:nowrap">${fmtDate(f.created_at)}</td>
+            <td>${badge(f.status)}</td>
+            <td style="white-space:nowrap"><button class="btn sm" data-sub="${f.id}" data-status="${f.status}">${f.status === "closed" ? "重新打开" : "关闭"}</button>${f.user_id ? `<button class="btn sm primary" data-reply-sub="${f.id}" style="margin-left:6px">回复</button>` : ""}</td>
+          </tr>`).join("") || '<tr><td colspan="7" class="empty">暂无投稿</td></tr>'}</tbody>
+        </table></div>
+      </div>`;
+
+      box.querySelectorAll("[data-sub]").forEach((btn) => {
+        btn.onclick = async () => {
+          const id = Number(btn.dataset.sub);
+          const next = btn.dataset.status === "closed" ? "open" : "closed";
+          try { await api(`/submissions/${id}`, { method: "PATCH", body: { status: next } }); toast("已更新"); renderAdminBody(); }
+          catch (err) { toast(err.message, "err"); }
+        };
+      });
+      box.querySelectorAll("[data-reply-sub]").forEach((btn) => {
+        btn.onclick = () => openReplyRow(btn, Number(btn.dataset.replySub), `/submissions/${btn.dataset.replySub}/reply`, "投稿回复");
       });
     }
 
@@ -1328,6 +1438,37 @@ async function renderAdminBody() {
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
+}
+
+function openReplyRow(btn, id, url, title) {
+  const tr = btn.closest("tr");
+  if (!tr) return;
+  if (tr.nextElementSibling && tr.nextElementSibling.classList.contains("reply-row")) {
+    tr.nextElementSibling.remove();
+    return;
+  }
+  const cols = tr.children.length;
+  const row = document.createElement("tr");
+  row.className = "reply-row";
+  row.innerHTML = `<td colspan="${cols}">
+    <div class="form" style="margin:0;padding:8px 0">
+      <div class="field"><label>${title}（以站内私信发送给提交者）</label>
+        <textarea class="input" rows="3" placeholder="写下处理结果或补充说明…"></textarea></div>
+      <div class="row" style="gap:8px"><button class="btn sm primary" data-send>发送私信</button><button class="btn sm" data-cancel>取消</button></div>
+    </div></td>`;
+  tr.after(row);
+  row.querySelector("[data-cancel]").onclick = () => row.remove();
+  row.querySelector("[data-send]").onclick = async () => {
+    const input = row.querySelector("textarea");
+    const text = (input.value || "").trim();
+    if (!text) { toast("回复内容不能为空", "err"); return; }
+    try {
+      await api(url, { method: "POST", body: { body: text } });
+      toast("已发送私信");
+      renderAdminBody();
+    } catch (err) { toast(err.message, "err"); }
+  };
+  row.querySelector("textarea").focus();
 }
 
 function userRow(u, isOwner) {
