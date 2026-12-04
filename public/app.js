@@ -55,7 +55,7 @@ function applySettings(raw) {
   const dim = Math.min(0.9, Math.max(0, Number(cfg.background_dim) || 0));
   const photoBlur = Math.min(40, Math.max(0, Number(cfg.background_blur) || 0));
   const glassBlur = Math.min(48, Math.max(0, Number(cfg.glass_blur) || 0));
-  const glassAlpha = Math.min(0.95, Math.max(0.15, Number(cfg.glass_alpha) || 0.55));
+  const glassAlpha = Math.min(0.95, Math.max(0.32, Number(cfg.glass_alpha) || 0.55));
 
   root.style.setProperty("--bg-dim", String(dim));
   root.style.setProperty("--bg-photo-blur", `${photoBlur}px`);
