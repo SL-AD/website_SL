@@ -9,6 +9,9 @@ const state = {
   settings: {},
   providers: {},
   unread: 0,
+  systemUnread: 0,
+  directUnread: 0,
+  chatTimer: null,
   adminTab: "users",
 };
 
@@ -61,9 +64,15 @@ function applySettings(raw) {
 }
 
 async function loadUnread() {
-  if (!state.user) { state.unread = 0; return; }
-  try { const d = await api("/messages/unread"); state.unread = d.unread || 0; }
-  catch { state.unread = 0; }
+  if (!state.user) { state.unread = 0; state.systemUnread = 0; state.directUnread = 0; return; }
+  try {
+    const d = await api("/messages/unread");
+    state.unread = d.unread || 0;
+    state.systemUnread = d.system || 0;
+    state.directUnread = d.direct || 0;
+  } catch {
+    state.unread = 0; state.systemUnread = 0; state.directUnread = 0;
+  }
 }
 
 async function loadProviders() {
@@ -371,7 +380,7 @@ function navHTML() {
       <a class="nav-link ${active("query")}" href="#/query">查询</a>
       <a class="nav-link ${active("feedback")}" href="#/feedback">反馈</a>
       <a class="nav-link ${active("submit")}" href="#/submit">投稿</a>
-      ${user ? `<a class="nav-link ${active("messages")}" href="#/messages">私信${state.unread > 0 ? ` <span class="pill bad" style="padding:0 7px">${state.unread}</span>` : ""}</a>` : ""}
+      ${user ? `<a class="nav-link ${active("messages")}" href="#/messages" id="nav-messages">私信${state.unread > 0 ? ` <span class="pill bad" id="nav-unread" style="padding:0 7px">${state.unread}</span>` : ""}</a>` : ""}
       ${user ? `<div class="nav-user">
           <a class="nav-link ${active("account")}" href="#/account">
             ${avatarHTML(user, 32)}
@@ -647,22 +656,105 @@ async function viewFeedback() {
 
 async function viewMessages() {
   if (!state.user) { go("/login"); return ""; }
+
+  const [sysData, dmData] = await Promise.all([
+    api("/messages").catch(() => ({ messages: [], unread: 0 })),
+    api("/dm/threads").catch(() => ({ threads: [] })),
+  ]);
+  const sysUnread = sysData.unread || 0;
+  const threads = dmData.threads || [];
+  const rowStyle = "display:flex;gap:12px;align-items:center;text-decoration:none;color:inherit";
+
+  return `<div class="page-head"><h1>私信</h1>
+      <p>和站内玩家一对一聊天；反馈 / 投稿回复与禁言提醒都在「系统通知」里。</p></div>
+    <div class="grid two" style="align-items:start">
+      <div class="stack">
+        <a class="card" style="${rowStyle}" href="#/messages/system">
+          <span style="font-size:24px;width:40px;text-align:center">🔔</span>
+          <div style="flex:1;min-width:0">
+            <div class="between"><b>系统通知</b>${sysUnread ? `<span class="pill bad">${sysUnread}</span>` : ""}</div>
+            <div class="hint">反馈回复 · 投稿回复 · 禁言提醒</div>
+          </div>
+        </a>
+        ${threads.map((t) => `<a class="card" style="${rowStyle}" href="#/messages/u/${t.other_id}">
+          ${avatarHTML({ username: t.username || `用户#${t.other_id}`, avatar: t.avatar }, 40)}
+          <div style="flex:1;min-width:0">
+            <div class="between">
+              <b>${esc(t.username || `用户#${t.other_id}`)}</b>
+              <span class="dim" style="font-size:12px">${fmtDate(t.created_at)}</span>
+            </div>
+            <div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.sender_id === state.user.id ? "我：" : ""}${esc(t.body)}</div>
+          </div>
+          ${t.unread ? `<span class="pill bad">${t.unread}</span>` : ""}
+        </a>`).join("") || `<div class="empty">还没有和其他玩家聊过天，右边搜索用户名开始。</div>`}
+      </div>
+      <div class="card form">
+        <div class="dim" style="font-size:12.5px;letter-spacing:.12em;text-transform:uppercase">发起私聊</div>
+        <form id="dm-search-form" class="form" style="margin:0">
+          <div class="field"><label>搜索用户名或邮箱</label>
+            <input class="input" name="q" placeholder="输入用户名…" autocomplete="off" /></div>
+          <button class="btn primary" type="submit">搜索</button>
+        </form>
+        <div id="dm-search-results" class="stack"></div>
+      </div>
+    </div>`;
+}
+
+async function viewSystem() {
+  if (!state.user) { go("/login"); return ""; }
   try { await api("/messages/read-all", { method: "POST" }); } catch { }
-  state.unread = 0;
+  state.unread = Math.max(0, state.unread - (state.systemUnread || 0));
+  state.systemUnread = 0;
 
   const data = await api("/messages");
   const list = data.messages || [];
+  const kindLabel = { feedback: "反馈回复", submission: "投稿回复", mute: "禁言提醒", system: "系统" };
 
-  return `<div class="page-head"><h1>私信</h1><p>管理员对你的反馈 / 投稿的回复都会出现在这里。</p></div>
+  return `<div class="page-head"><h1>系统通知</h1>
+      <p><a href="#/messages" style="color:var(--accent)">← 返回私信</a></p></div>
     <div class="stack">
       ${list.map((m) => `<div class="card">
         <div class="between" style="margin-bottom:8px">
           <b>${esc(m.title)}</b>
-          <span class="dim" style="font-size:12px">${fmtDate(m.created_at)}</span>
+          <span class="dim" style="font-size:12px">${kindLabel[m.kind] ? `<span class="pill">${kindLabel[m.kind]}</span> ` : ""}${fmtDate(m.created_at)}</span>
         </div>
         <div style="white-space:pre-wrap;line-height:1.8;color:var(--muted)">${esc(m.body)}</div>
-      </div>`).join("") || '<div class="empty">还没有私信。提交反馈或投稿后，管理员的回复会出现在这里。</div>'}
+        ${m.related_type === "feedback"
+          ? `<div style="margin-top:10px"><a class="btn sm ghost" href="#/feedback">再提交一条反馈</a></div>`
+          : m.related_type === "submission"
+            ? `<div style="margin-top:10px"><a class="btn sm ghost" href="#/submit">再提交一条投稿</a></div>`
+            : ""}
+      </div>`).join("") || '<div class="empty">暂无系统通知。</div>'}
     </div>`;
+}
+
+async function viewChat(userId) {
+  if (!state.user) { go("/login"); return ""; }
+  const data = await api(`/dm/${userId}`);
+  const other = data.user || { username: `用户#${userId}` };
+  const msgs = data.messages || [];
+
+  return `<div class="page-head"><h1>与 ${esc(other.username)} 的私信</h1>
+      <p><a href="#/messages" style="color:var(--accent)">← 返回私信</a></p></div>
+    <div class="card stack" style="max-width:820px">
+      <div id="chat-log" style="max-height:52vh;overflow:auto;display:flex;flex-direction:column;gap:8px">
+        ${msgs.map(chatBubble).join("") || `<div class="empty">还没有消息，打个招呼吧。</div>`}
+      </div>
+      <form id="chat-form" class="form" style="margin:0">
+        <div class="field"><label>发送消息</label>
+          <textarea class="input" name="body" rows="2" maxlength="1000"
+            placeholder="输入消息…（Enter 发送，Shift+Enter 换行）" required></textarea></div>
+        <div><button class="btn primary" type="submit">发送</button></div>
+      </form>
+    </div>`;
+}
+
+function chatBubble(m) {
+  const mine = state.user && m.sender_id === state.user.id;
+  return `<div style="align-self:${mine ? "flex-end" : "flex-start"};max-width:76%">
+    <div style="background:${mine ? "rgba(0,229,255,.16)" : "rgba(255,255,255,.06)"};border:1px solid ${mine ? "rgba(0,229,255,.35)" : "rgba(255,255,255,.1)"};border-radius:14px;padding:9px 13px;white-space:pre-wrap;line-height:1.6">${esc(m.body)}</div>
+    <div class="dim" style="font-size:11px;text-align:${mine ? "right" : "left"};margin-top:3px">${fmtDate(m.created_at)}</div>
+  </div>`;
 }
 
 async function viewSubmit() {
@@ -856,6 +948,7 @@ function canDelete(c) {
 /* ---------------- 渲染 ---------------- */
 
 async function render() {
+  if (state.chatTimer) { clearInterval(state.chatTimer); state.chatTimer = null; }
   const { segments, query } = parseRoute();
   const page = segments[0] || "";
   let content = "";
@@ -870,6 +963,8 @@ async function render() {
     else if (page === "query") content = await viewQuery(query.get("q") || "");
     else if (page === "feedback") content = await viewFeedback();
     else if (page === "submit") content = await viewSubmit();
+    else if (page === "messages" && segments[1] === "system") content = await viewSystem();
+    else if (page === "messages" && segments[1] === "u" && segments[2]) content = await viewChat(Number(segments[2]));
     else if (page === "messages") content = await viewMessages();
     else if (page === "login") content = await viewLogin();
     else if (page === "register") content = await viewRegister();
@@ -1055,6 +1150,71 @@ function bindPage(page, segments, query) {
         form.reset();
         toast("反馈已提交，感谢！");
       } catch (err) { toast(err.message, "err"); }
+    };
+  }
+
+  if (page === "messages" && segments[1] === "u" && segments[2]) {
+    const userId = Number(segments[2]);
+    const log = document.getElementById("chat-log");
+    const form = document.getElementById("chat-form");
+    if (log) log.scrollTop = log.scrollHeight;
+
+    const paint = (msgs) => {
+      if (!log) return;
+      log.innerHTML = (msgs || []).map(chatBubble).join("") || `<div class="empty">还没有消息，打个招呼吧。</div>`;
+      log.scrollTop = log.scrollHeight;
+    };
+
+    if (form) {
+      const ta = form.body;
+      ta.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+      });
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = (ta.value || "").trim();
+        if (!text) return;
+        try {
+          await api(`/dm/${userId}`, { method: "POST", body: { body: text } });
+          ta.value = "";
+          const d = await api(`/dm/${userId}`);
+          paint(d.messages);
+          loadUnread();
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+
+    state.chatTimer = setInterval(async () => {
+      if (document.hidden) return;
+      try { const d = await api(`/dm/${userId}`); paint(d.messages); loadUnread(); } catch { }
+    }, 8000);
+  }
+
+  if (page === "messages" && segments[1] === "system") {
+    loadUnread().then(() => {
+      const el = document.getElementById("nav-unread");
+      if (el) {
+        if (state.unread > 0) el.textContent = String(state.unread);
+        else el.remove();
+      }
+    });
+  }
+
+  if (page === "messages" && !segments[1]) {
+    const form = document.getElementById("dm-search-form");
+    const box = document.getElementById("dm-search-results");
+    if (form) form.onsubmit = async (e) => {
+      e.preventDefault();
+      const q = (form.q.value || "").trim();
+      if (!q) return;
+      box.innerHTML = loading();
+      try {
+        const d = await api(`/users/search?q=${encodeURIComponent(q)}`);
+        const list = d.users || [];
+        box.innerHTML = list.map((u) => `<a class="btn sm ghost" style="justify-content:flex-start;gap:8px" href="#/messages/u/${u.id}">
+          ${avatarHTML(u, 24)} <span>${esc(u.username)}</span>${u.role !== "user" ? `<span class="pill">${u.role === "owner" ? "持有者" : "管理员"}</span>` : ""}
+        </a>`).join("") || `<div class="hint">没有找到用户，换个关键字试试。</div>`;
+      } catch (err) { box.innerHTML = `<div class="hint">${esc(err.message)}</div>`; }
     };
   }
 

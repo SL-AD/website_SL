@@ -1056,11 +1056,25 @@ export async function onRequest(context) {
       }
 
       if (body.muted !== undefined) {
+        const wasMuted = Boolean(target.muted_at);
         if (body.muted) {
+          const reason = cleanText(body.mute_reason, 200);
           await env.DB.prepare("UPDATE users SET muted_at = datetime('now'), mute_reason = ? WHERE id = ?")
-            .bind(cleanText(body.mute_reason, 200), id).run();
+            .bind(reason, id).run();
+          if (!wasMuted) {
+            await env.DB.prepare(
+              "INSERT INTO messages (user_id, kind, title, body) VALUES (?, 'mute', ?, ?)"
+            ).bind(id, "您已被禁言", reason
+              ? `禁言原因：${reason}\n禁言期间无法发表评论和发送私信。`
+              : "管理员已对你的账号执行禁言。禁言期间无法发表评论和发送私信。").run();
+          }
         } else {
           await env.DB.prepare("UPDATE users SET muted_at = NULL, mute_reason = NULL WHERE id = ?").bind(id).run();
+          if (wasMuted) {
+            await env.DB.prepare(
+              "INSERT INTO messages (user_id, kind, title, body) VALUES (?, 'mute', ?, ?)"
+            ).bind(id, "禁言已解除", "你的禁言已被解除，现在可以正常发表评论和发送私信。").run();
+          }
         }
       }
 
@@ -1084,10 +1098,13 @@ export async function onRequest(context) {
 
     if (path === "/messages/unread" && method === "GET") {
       const me = requireLogin(user);
-      const row = await env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND read_at IS NULL"
-      ).bind(me.id).first();
-      return json({ unread: row?.n || 0 });
+      const [sys, dm] = await Promise.all([
+        env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND read_at IS NULL")
+          .bind(me.id).first(),
+        env.DB.prepare("SELECT COUNT(*) AS n FROM dm_messages WHERE recipient_id = ? AND read_at IS NULL")
+          .bind(me.id).first(),
+      ]);
+      return json({ unread: (sys?.n || 0) + (dm?.n || 0), system: sys?.n || 0, direct: dm?.n || 0 });
     }
 
     if (path === "/messages/read-all" && method === "POST") {
@@ -1102,6 +1119,92 @@ export async function onRequest(context) {
       await env.DB.prepare("UPDATE messages SET read_at = datetime('now') WHERE id = ? AND user_id = ?")
         .bind(Number(segments[1]), me.id).run();
       return json({ ok: true });
+    }
+
+    /* ---- 用户私聊 ---- */
+    if (path === "/users/search" && method === "GET") {
+      const me = requireLogin(user);
+      const q = cleanText(url.searchParams.get("q") || "", 40);
+      if (!q) return json({ users: [] });
+      const like = `%${q}%`;
+      const rows = await env.DB.prepare(
+        `SELECT id, username, avatar, role FROM users
+          WHERE id <> ? AND banned_at IS NULL AND (username LIKE ? OR email LIKE ?)
+          ORDER BY username LIMIT 20`
+      ).bind(me.id, like, like).all();
+      return json({ users: rows.results || [] });
+    }
+
+    if (path === "/dm/threads" && method === "GET") {
+      const me = requireLogin(user);
+      const rows = await env.DB.prepare(
+        `WITH merged AS (
+           SELECT * FROM dm_messages WHERE sender_id = ?1 OR recipient_id = ?1
+         ), ranked AS (
+           SELECT *,
+             CASE WHEN sender_id = ?1 THEN recipient_id ELSE sender_id END AS other_id,
+             SUM(CASE WHEN recipient_id = ?1 AND read_at IS NULL THEN 1 ELSE 0 END)
+               OVER (PARTITION BY CASE WHEN sender_id = ?1 THEN recipient_id ELSE sender_id END) AS unread,
+             ROW_NUMBER() OVER (
+               PARTITION BY CASE WHEN sender_id = ?1 THEN recipient_id ELSE sender_id END
+               ORDER BY created_at DESC, id DESC
+             ) AS rn
+           FROM merged
+         )
+         SELECT r.other_id, r.body, r.created_at, r.sender_id, r.unread,
+                u.username, u.avatar, u.role
+           FROM ranked r LEFT JOIN users u ON u.id = r.other_id
+          WHERE r.rn = 1
+          ORDER BY r.created_at DESC LIMIT 100`
+      ).bind(me.id).all();
+      return json({ threads: rows.results || [] });
+    }
+
+    if (segments[0] === "dm" && segments[1] && segments[1] !== "threads") {
+      const me = requireLogin(user);
+      const otherId = Number(segments[1]);
+      if (!Number.isInteger(otherId) || otherId <= 0) throw httpError(400, "用户不存在");
+      if (otherId === me.id) throw httpError(400, "不能和自己私聊");
+
+      const other = await env.DB.prepare(
+        "SELECT id, username, avatar, role, banned_at, muted_at FROM users WHERE id = ?"
+      ).bind(otherId).first();
+      if (!other) throw httpError(404, "用户不存在");
+
+      if (method === "GET") {
+        await env.DB.prepare(
+          "UPDATE dm_messages SET read_at = datetime('now') WHERE sender_id = ? AND recipient_id = ? AND read_at IS NULL"
+        ).bind(otherId, me.id).run();
+
+        const rows = await env.DB.prepare(
+          `SELECT id, sender_id, recipient_id, body, read_at, created_at FROM dm_messages
+            WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+            ORDER BY created_at ASC, id ASC LIMIT 300`
+        ).bind(me.id, otherId, otherId, me.id).all();
+
+        return json({
+          user: { id: other.id, username: other.username, avatar: other.avatar, role: other.role },
+          messages: rows.results || [],
+        });
+      }
+
+      if (method === "POST") {
+        if (me.muted_at) throw httpError(403, "你已被禁言" + (me.mute_reason ? `：${me.mute_reason}` : ""));
+        if (other.banned_at) throw httpError(403, "对方账号已被封禁");
+        if (other.muted_at) {
+          // 对方被禁言仍可接收，不阻断
+        }
+
+        const body = await request.json();
+        const text = cleanText(body.body, 1000);
+        if (!text) throw httpError(400, "消息不能为空");
+
+        const row = await env.DB.prepare(
+          "INSERT INTO dm_messages (sender_id, recipient_id, body) VALUES (?, ?, ?) RETURNING id"
+        ).bind(me.id, otherId, text).first();
+
+        return json({ ok: true, id: row?.id });
+      }
     }
 
     /* ---- 意见投稿 ---- */
