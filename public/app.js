@@ -627,7 +627,7 @@ async function viewFeedback() {
     <div class="grid two">
       <form class="card form" id="feedback-form">
         <div class="field"><label>Steam64 ID（必填）</label>
-          <input class="input mono" name="steam_id" placeholder="76561198944337308" required pattern="7656119[0-9]{10}" />
+          <input class="input mono" name="steam_id" placeholder="76561198000000000" required pattern="7656119[0-9]{10}" />
           <div class="hint">17 位数字，7656119 开头；可在游戏内控制台输入 <code>info</code> 或 Steam 个人资料链接里找到。</div>
         </div>
         <div class="field"><label>联系方式（QQ / 邮箱，可选）</label><input class="input" name="contact" maxlength="120" /></div>
@@ -763,7 +763,7 @@ async function viewSubmit() {
     <div class="grid two">
       <form class="card form" id="submit-form">
         <div class="field"><label>Steam64 ID（必填）</label>
-          <input class="input mono" name="steam_id" placeholder="76561198944337308" required pattern="7656119[0-9]{10}" />
+          <input class="input mono" name="steam_id" placeholder="76561198000000000" required pattern="7656119[0-9]{10}" />
         </div>
         <div class="field"><label>标题</label><input class="input" name="title" maxlength="120" required /></div>
         <div class="field"><label>内容</label><textarea class="input" name="content" maxlength="4000" required style="min-height:220px" placeholder="写清楚你的想法：玩法、数值、实现思路…"></textarea></div>
